@@ -73,13 +73,13 @@ Runtime ZIP は、固定版の Linux ARM64 用ホイールと `runtime_main.py` 
 
 ## AWS の読み取り事前確認
 
-例のプロファイル名、スタック名、配布キーを環境に合わせます。以下の関数はこの文書の AWS CLI 例で共通です。PowerShell の AWS CLI 出力を UTF-8 に設定し、実行後に元の設定を復元します。対話なしで使える認証済みプロファイルを用意します。認証が失効・未設定の場合はその時点で停止し、利用者本人が手元で対象プロファイルを認証します。
+通常のAWS CLI変更は `--profile admin` を使い、状態確認は読み取り専用プロファイルで行います。スタック名と配布キーは環境に合わせます。以下の関数はこの文書の AWS CLI 例で共通です。PowerShell の AWS CLI 出力を UTF-8 に設定し、実行後に元の設定を復元します。対話なしで使える認証済みプロファイルを用意します。認証が失効・未設定の場合はその時点で停止し、利用者本人が手元で対象プロファイルを認証します。
 
 ```powershell
 $cfg = Get-Content -Raw -Encoding UTF8 config.json | ConvertFrom-Json -AsHashtable
 $region = $cfg.region
 $readProfile = 'readonly'
-$writeProfile = 'deployment'
+$writeProfile = 'admin'
 $stack = $cfg.project # 既存環境では使用済みのスタック名を指定する。
 
 function Invoke-DeploymentAws {
@@ -208,15 +208,16 @@ Invoke-DeploymentAws $readProfile @('cloudformation','wait',$waiter,'--stack-nam
 
 ### CDK で同じテンプレートを扱う場合
 
-生成済み YAML と `out/deployment.json` を [CDK アプリ](../cdk_app.cjs) が読み込み、Logical ID を維持します。Node.js と npm がある環境で、固定版の依存を `npm ci` で取得し、`node node_modules/aws-cdk/bin/cdk synth --profile cdkdep` で合成します。Lambda と Runtime の ZIP は先に発行し、その版を設定に記録してください。
+生成済み YAML と `out/deployment.json` を [CDK アプリ](../cdk_app.cjs) が読み込み、Logical ID を維持します。Node.js と npm がある環境で、固定版の依存を `npm ci` で取得し、CDKロールを使えるプロファイルを指定して合成します。Lambda と Runtime の ZIP は先に発行し、その版を設定に記録してください。
 
 既存ブートストラップの標準ロールでテンプレートを配布する場合は、承認済みバケットとリリース専用プレフィックスを合成時に指定します。CDK 実行者のアカウント、設定のリージョン、配布先を事前に照合します。プロジェクト名、対象アカウント、リージョンとロール ARN をクラウドアセンブリで再確認してください。以下の変数には同じリリースの値を引き継ぎます。
 
 ```powershell
-node node_modules/aws-cdk/bin/cdk synth --no-lookups --profile $writeProfile -c "bootstrapFileBucket=$($cfg.runtime.bucket)" -c "bootstrapFilePrefix=$releasePrefix" --output $assembly
-node node_modules/aws-cdk/bin/cdk diff $stack --no-change-set --app $assembly --profile $writeProfile
+$cdkProfile = 'cdk-deployment' # 環境のCDK用プロファイル名に置き換える。
+node node_modules/aws-cdk/bin/cdk synth --no-lookups --profile $cdkProfile -c "bootstrapFileBucket=$($cfg.runtime.bucket)" -c "bootstrapFilePrefix=$releasePrefix" --output $assembly
+node node_modules/aws-cdk/bin/cdk diff $stack --no-change-set --app $assembly --profile $cdkProfile
 # 差分の承認後
-node node_modules/aws-cdk/bin/cdk deploy $stack --app $assembly --profile $writeProfile
+node node_modules/aws-cdk/bin/cdk deploy $stack --app $assembly --profile $cdkProfile
 ```
 
 `$releasePrefix` の末尾は `/` とし、`$assembly` は Git 管理外の出力先にします。合成結果にも対象リージョンの Registry スキーマを指定して lint します。デプロイではテンプレートのオブジェクト版も記録します。[CDK CfnInclude](https://docs.aws.amazon.com/cdk/v2/guide/use-cfn-template.html) [CDK の合成と既存ブートストラップ](https://docs.aws.amazon.com/cdk/v2/guide/synthesizer-reference.html)
@@ -304,7 +305,7 @@ $next | Select-Object requestId, conversationId
 ## 検証環境の削除
 
 1. ReadOnly でデプロイ後の確認を完了し、今回作成したスタックの完全な ARN、アカウント、リージョン、CloudFormation のリソース一覧、`KeyLedgerName` 出力を記録します。利用元を停止し、会話・ログの消失と終了保護の状態を所有者と確認します。削除前にテンプレートを取得します。スタックで作成した台帳は `KeyLedger` の `DeletionPolicy: Retain` を、既存台帳を参照する場合は `KeyLedger` が管理対象に含まれないことを確認します。
-2. 削除の承認後、対象スタック ARN を照合し、ReadOnly で完了を待ちます。CDK が配置したスタックは、配置時のクラウドアセンブリと同じスタック名を `cdk destroy <stack-name> --app <assembly-directory> --profile <deployment-profile>` に渡します。CDK は名前で対象を選ぶため、実行直前にその名前の現在の ARN が記録と一致することを確認します。CloudFormation CLI で削除する場合は、次のように ARN を指定できます。
+2. 削除の承認後、対象スタック ARN を照合し、ReadOnly で完了を待ちます。CDK が配置したスタックは、配置時のクラウドアセンブリと同じスタック名を `cdk destroy <stack-name> --app <assembly-directory> --profile <cdk-profile>` に渡します。CDK は名前で対象を選ぶため、実行直前にその名前の現在の ARN が記録と一致することを確認します。CloudFormation CLI で削除する場合は、次のように ARN を指定できます。
 
    ```powershell
    $target = (Invoke-DeploymentAws $readProfile @('cloudformation','describe-stacks','--stack-name',$stack,
