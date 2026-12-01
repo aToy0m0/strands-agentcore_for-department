@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Region,
     [string]$Config,
-    [string]$ReadProfile = 'cdkdep',
+    [string]$ReadProfile = 'default',
     [string]$TemplatePath = (Join-Path $PSScriptRoot 'out/template.yaml')
 )
 $ErrorActionPreference = 'Stop'

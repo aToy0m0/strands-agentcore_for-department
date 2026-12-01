@@ -6,7 +6,7 @@
 | [設計書](../DESIGN.md) | HTTP API、認可、CodeZipとデータ境界、ログ、保持、削除 |
 | [資料一覧](README.md) | リポジトリの公開資料への入口 |
 | [デプロイ手順](deployment.md) | 展開・検証・費用の参照先 |
-| [デプロイと運用](operations.md) | ZIPのビルド、AWSの事前確認、配置、疎通、更新、削除 |
+| [デプロイと運用](operations.md) | ZIPの版と暗号化、AWSでの作成・削除・キー台帳再利用の検証結果、疎通手順 |
 | [リソース一覧](resources.md) | サンプルから生成した管理リソースと既存参照 |
 | [AWS 費用の概算](cost-estimate.md) | 固定費、利用料、配布ZIP保管費の見積もり |
 | [設計レビューの判断](review-decisions.md) | 設計上の判断と実環境での確認項目 |
