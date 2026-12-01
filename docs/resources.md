@@ -1,0 +1,56 @@
+# CloudFormation リソース一覧
+
+サンプル設定の生成済みテンプレートから作成。
+
+| 論理名 | AWS リソース型 | 役割 | 所有・増設・削除 |
+| --- | --- | --- | --- |
+| `Authorizer` | `AWS::Lambda::Function` | 強整合のシステムキー認証 | 作成。増設でも共有。削除対象 |
+| `AuthorizerLog` | `AWS::Logs::LogGroup` | 180日の運用ログ | 作成。増設でも共有。削除対象 |
+| `AuthorizerRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。増設でも共有。削除対象 |
+| `Conversations` | `AWS::DynamoDB::Table` | Runtimeが保存・復元する会話ターン | 作成。増設でも共有。削除対象 |
+| `DepartmentSalesInvokeGuard` | `AWS::BedrockAgentCore::ResourcePolicy` | 直接起動を呼び出しLambdaに限定 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSalesProofV1` | `AWS::KMS::Key` | sales の署名鍵 v1 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSalesRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSalesRuntime` | `AWS::BedrockAgentCore::Runtime` | sales 部署のV2 Runtime | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSalesRuntimeLog` | `Custom::RuntimeLogRetention` | 既定Runtimeログを180日に設定 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSalesSessionPolicy` | `AWS::IAM::Policy` | V2セッションの署名・Gateway・会話権限 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSupportInvokeGuard` | `AWS::BedrockAgentCore::ResourcePolicy` | 直接起動を呼び出しLambdaに限定 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSupportProofV1` | `AWS::KMS::Key` | support の署名鍵 v1 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSupportRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSupportRuntime` | `AWS::BedrockAgentCore::Runtime` | support 部署のV2 Runtime | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSupportRuntimeLog` | `Custom::RuntimeLogRetention` | 既定Runtimeログを180日に設定 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSupportSessionPolicy` | `AWS::IAM::Policy` | V2セッションの署名・Gateway・会話権限 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSystemsInvokeGuard` | `AWS::BedrockAgentCore::ResourcePolicy` | 直接起動を呼び出しLambdaに限定 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSystemsProofV1` | `AWS::KMS::Key` | systems の署名鍵 v1 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSystemsRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSystemsRuntime` | `AWS::BedrockAgentCore::Runtime` | systems 部署のV2 Runtime | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSystemsRuntimeLog` | `Custom::RuntimeLogRetention` | 既定Runtimeログを180日に設定 | 作成。部署ごとに追加。削除対象 |
+| `DepartmentSystemsSessionPolicy` | `AWS::IAM::Policy` | V2セッションの署名・Gateway・会話権限 | 作成。部署ごとに追加。削除対象 |
+| `Gateway` | `AWS::BedrockAgentCore::Gateway` | 共有IAM認証MCP Gateway | 作成。増設でも共有。削除対象 |
+| `GatewayRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。増設でも共有。削除対象 |
+| `GatewayTargetsPolicy` | `AWS::IAM::Policy` | Gateway送信先の呼び出し許可 | 作成。増設で設定・参照を更新。削除対象 |
+| `HttpApi` | `AWS::ApiGatewayV2::Api` | 業務システム用HTTP API | 作成。増設でも共有。削除対象 |
+| `HttpApiIntegration` | `AWS::ApiGatewayV2::Integration` | Lambdaプロキシ統合 | 作成。増設でも共有。削除対象 |
+| `HttpApiLog` | `AWS::Logs::LogGroup` | 180日の運用ログ | 作成。増設でも共有。削除対象 |
+| `HttpApiStage` | `AWS::ApiGatewayV2::Stage` | HTTP APIのステージ | 作成。増設で設定・参照を更新。削除対象 |
+| `HttpAuthorizer` | `AWS::ApiGatewayV2::Authorizer` | キャッシュなしのREQUEST authorizer | 作成。増設でも共有。削除対象 |
+| `InitialTarget` | `AWS::BedrockAgentCore::GatewayTarget` | 初期Lambdaツール登録 | 作成。増設でも共有。削除対象 |
+| `Invoke` | `AWS::Lambda::Function` | 認可済み部署のRuntimeを即時起動 | 作成。増設で設定・参照を更新。削除対象 |
+| `InvokeAuthorizer` | `AWS::Lambda::Permission` | 指定APIからのLambda起動 | 作成。増設でも共有。削除対象 |
+| `InvokeHttpPermission` | `AWS::Lambda::Permission` | 指定APIからのLambda起動 | 作成。増設でも共有。削除対象 |
+| `InvokeLog` | `AWS::Logs::LogGroup` | 180日の運用ログ | 作成。増設でも共有。削除対象 |
+| `InvokeRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。増設で設定・参照を更新。削除対象 |
+| `InvokeRoute` | `AWS::ApiGatewayV2::Route` | 認証付きHTTPルート | 作成。増設でも共有。削除対象 |
+| `KeyLedger` | `AWS::DynamoDB::Table` | システムキー・認可と短寿命nonce | 作成。増設でも共有。削除時はキー台帳を保持 |
+| `RuntimeLogCleanup` | `Custom::RuntimeLogRetention` | Runtime削除後に当該スタックの既定ログを削除 | 作成。増設でも共有。削除対象 |
+| `SetRuntimeRetention` | `AWS::Lambda::Function` | Runtime既定ログの保持期間を設定 | 作成。増設でも共有。削除対象 |
+| `SetRuntimeRetentionLog` | `AWS::Logs::LogGroup` | 180日の運用ログ | 作成。増設でも共有。削除対象 |
+| `SetRuntimeRetentionRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。増設でも共有。削除対象 |
+| `Tool` | `AWS::Lambda::Function` | 初期Gatewayツールの部署認可 | 作成。増設で設定・参照を更新。削除対象 |
+| `ToolLog` | `AWS::Logs::LogGroup` | 180日の運用ログ | 作成。増設でも共有。削除対象 |
+| `ToolRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。増設で設定・参照を更新。削除対象 |
+| — | S3バケット／プレフィックス | 部署資料 | 既存参照 |
+| — | Bedrock Knowledge Base | 部署検索 | 既存参照 |
+| — | ECRリポジトリ／ダイジェスト | Runtimeアセット | 既存参照 |
+| — | S3バケット／ZIP ObjectVersion | Lambdaアセット | 既存参照 |
+| — | S3暗号化用KMSキー（任意） | 資料の復号 | 既存参照 |
