@@ -160,14 +160,18 @@ def invoke_department(api_url, department_id, department_key, prompt, conversati
 
 ```mermaid
 sequenceDiagram
+    participant C as クライアント（Pleasanter／Python）
+    participant H as API Gateway
     participant L as 呼び出しLambda
     participant A as AgentCore Runtime V2
-    participant P as 部署のPythonアプリ
+    participant P as Runtime内のPythonコード
     participant D as DynamoDB 会話履歴
     participant K as 部署のKnowledge Base
     participant G as 共有AgentCore Gateway
     participant M as Bedrockモデル
 
+    C->>H: POST /v1/departments/{departmentId}/invoke
+    H->>L: 認証成功後、本文と認証コンテキストを渡す
     L->>L: 部署・systemId・会話IDからセッションIDを導出
     L->>A: InvokeAgentRuntime（DEFAULT）
     alt セッションが稼働中
@@ -193,9 +197,13 @@ sequenceDiagram
     D-->>P: 保存成功
     P-->>A: 回答を返す
     A-->>L: 同期応答
+    L-->>H: 回答、conversationId、requestId
+    H-->>C: 元のHTTPリクエストに応答
 ```
 
-Pythonアプリが履歴・資料・ツール結果を先に集め、Bedrockモデルを1回呼びます。履歴の保存に成功した後で回答を返します。microVMが立ち上がり直しても、同じ `systemId` と部署から同じ `conversationId` を送れば、DynamoDBに有効な履歴がある限り会話を続けられます。呼び出しLambdaは回答、`conversationId`、`requestId` を元のHTTPリクエストの応答として返します。 [Runtime実装](../app/runtime.py) [呼び出しLambda実装](../app/handlers.py)
+図の `alt` は条件分岐です。この図では、稼働中のセッションを再利用するか、新しく起動するかのどちらかに進みます。
+
+Runtime内のPythonコードが履歴・資料・ツール結果を先に集め、Bedrockモデルを1回呼びます。履歴の保存に成功した後で回答を返します。microVMが立ち上がり直しても、同じ `systemId` と部署から同じ `conversationId` を送れば、DynamoDBに有効な履歴がある限り会話を続けられます。呼び出しLambdaは回答、`conversationId`、`requestId` を元のHTTPリクエストの応答として返します。 [Runtime実装](../app/runtime.py) [呼び出しLambda実装](../app/handlers.py)
 
 ## Runtime内部のツール認可
 
