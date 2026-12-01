@@ -33,9 +33,11 @@ sequenceDiagram
             else 呼び出し可能
                 I->>R: 対象部署のDEFAULTを同期起動
                 R->>H: 継続時は有効な履歴を読む
-                R->>R: 資料取得、ツール呼び出し、推論
-                R->>H: 成功ターンを保存
-                R-->>I: 処理結果
+                R->>R: 上限確認・資料取得・ツール呼び出し・推論
+                opt 成功時
+                    R->>H: 成功ターンを保存
+                end
+                R-->>I: 処理結果（上限到達時は 429 に変換）
                 I-->>A: 最終結果またはエラー
                 A-->>C: 同じHTTPリクエストで応答
             end
@@ -52,12 +54,16 @@ sequenceDiagram
     participant C as クライアント（Pleasanter／Python）
     participant H as API Gateway
     participant L as 呼び出しLambda
-    participant A as 部署 AgentCore Runtime V2（Pythonコードを実行）
+    participant A as 部署 AgentCore Runtime V2（Python実行）
+    participant M as Bedrock基盤モデル
     participant D as DynamoDB 会話履歴
-    participant K as 部署のKnowledge Base
-    participant G as 共有AgentCore Gateway
-    participant T as ツールLambda
-    participant M as Bedrockモデル
+    participant B as DynamoDB 予算台帳
+    box AliceBlue 資料参照・ツール連携
+        participant S as 部署資料用S3
+        participant K as 部署Knowledge Base
+        participant G as 共有AgentCore Gateway
+        participant T as ツールLambda
+    end
 
     C->>H: POST /v1/departments/{departmentId}/invoke
     H->>L: 認証成功後、本文と認証コンテキストを渡す
@@ -66,17 +72,28 @@ sequenceDiagram
     alt セッションが稼働中
         A->>A: 既存の実行環境に POST /invocations
     else 新規セッションまたは実行環境が終了済み
-        A->>A: microVMを起動し、部署用S3をマウント
+        A->>A: microVMを起動
+        A->>S: 部署用S3を読み取り専用でマウント
         A->>A: CodeZipのPythonを起動し、POST /invocations
     end
     opt 会話の続き
         A->>D: 有効な直近最大6ターンを取得
         D-->>A: 質問と回答の履歴
     end
+    opt 費用上限が有効
+        A->>B: UTC月の累積推論費用を強整合で読む
+        B-->>A: 累積推論費用
+        break 月次上限に到達
+            A-->>L: MODEL_BUDGET_EXCEEDED
+            L-->>H: 429
+            H-->>C: 429 MODEL_BUDGET_EXCEEDED
+        end
+    end
     A->>K: 質問に関連する資料を最大3件検索
     K-->>A: 資料の抜粋
     opt 参照ファイルを設定済み
-        A->>A: マウントしたS3から指定ファイルを読む
+        A->>S: マウント内の指定ファイルを読む
+        S-->>A: ファイルの内容
     end
     A->>G: 部署のHMAC証明を付けてツールを呼ぶ
     G->>T: ツールを起動し、部署の証明を渡す
@@ -84,7 +101,16 @@ sequenceDiagram
     T-->>G: 認可後にツールの結果を返す
     G-->>A: ツールの結果を返す
     A->>M: 質問・履歴・資料・ツール結果で推論（Converse）
-    M-->>A: 回答
+    M-->>A: 回答と実測トークン数
+    opt 費用上限が有効
+        break 使用量が不明
+            A-->>L: MODEL_USAGE_UNAVAILABLE
+            L-->>H: 502
+            H-->>C: 502 MODEL_USAGE_UNAVAILABLE
+        end
+        A->>B: 利用イベントの登録と月次総額の加算を同一トランザクションで実行
+        B-->>A: 使用量の記録完了
+    end
     A->>D: 質問と回答を1ターンとして保存（7日間）
     D-->>A: 保存成功
     A-->>L: 回答を同期で返す

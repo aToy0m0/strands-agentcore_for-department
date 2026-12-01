@@ -9,11 +9,11 @@
 | [デプロイと運用](operations.md) | ZIPの版と暗号化、AWSでの作成・削除・キー台帳再利用の検証結果、疎通手順 |
 | [システム別キーの運用](key-operations.md) | キーの発行、DynamoDB登録、ローテーション、部署追加、失効 |
 | [部署Runtimeの呼び出しAPI](invoke-api.md) | Pleasanter／Python向けのリクエスト、応答、接続例 |
-| [部署Runtimeのシーケンス仕様](sequences.md) | API Gatewayの受付、Runtimeの起動と内部処理、共有Gatewayのツール認可、必要な資料・ツールだけを使う変更案 |
+| [部署Runtimeのシーケンス仕様](sequences.md) | API Gatewayの受付、Runtimeの起動、月次上限の判定・使用量の記録、共有Gatewayのツール認可、必要な資料・ツールだけを使う変更案 |
 | [リソース一覧](resources.md) | サンプルから生成した管理リソースと既存参照 |
 | [AWS 費用の概算](cost-estimate.md) | 固定費、利用料、配布ZIP保管費の見積もり、推論費用の上限 |
 | [設計レビューの判断](review-decisions.md) | 設計上の判断と実環境での確認項目 |
 | [設定サンプル](../config.example.json) | 架空の配布先・資料を使った3部署の分離例 |
 | [全体構成図](architecture/01-overview.png) | HTTP APIを経由する同期実行と会話履歴 |
-| [部署権限・データ・ツール構成図](architecture/02-data-and-tools.png) | 部署データ、認可、共有Gatewayの関係 |
+| [部署権限・データ・ツール構成図](architecture/02-data-and-tools.png) | 部署データ、任意の予算台帳、共有Gatewayの認可境界 |
 | [編集用構成図](architecture/department-agentcore.drawio) | 構成図2ページの編集元 |
