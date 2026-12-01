@@ -1,0 +1,483 @@
+"""Generate the department stack from one environment configuration."""
+import argparse
+import json
+import re
+from pathlib import Path
+
+import yaml
+
+from app.contracts import DEPARTMENT, INITIAL_TARGET, INVOKE_TIMEOUT, PROOF_HEADER, ROUTE, TOOL_NAME
+from app.proof import GENERATION
+
+ROOT = Path(__file__).resolve().parent
+REGIONS = {"us-east-1", "us-east-2", "us-west-2", "eu-north-1", "ap-southeast-2"}
+MODEL = "amazon.nova-lite-v1:0"
+NAME = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
+BUCKET = r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]"
+STAGE = "mcp"
+
+
+def ref(name):
+    return {"Ref": name}
+
+
+def att(name, field="Arn"):
+    return {"Fn::GetAtt": [name, field]}
+
+
+def sub(value, **bindings):
+    return {"Fn::Sub": [value, bindings] if bindings else value}
+
+
+def arn(tail):
+    return sub("arn:${AWS::Partition}:" + tail)
+
+
+def matches(value, pattern):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def fields(value, required, optional=()):
+    check(type(value) is dict and set(required) <= set(value) <= set(required) | set(optional),
+          f"expected {required}; optional: {optional}")
+
+
+def logical(value):
+    return "".join(part.capitalize() for part in value.split("-"))
+
+
+def validate(cfg):
+    fields(cfg, ("project", "region", "model", "lambda", "runtime", "departments"),
+           ("mcpTargets", "acceptingRequests"))
+    check(matches(cfg["project"], NAME) and len(cfg["project"]) <= 24, "invalid project")
+    check(cfg["model"] == MODEL and isinstance(cfg["region"], str) and cfg["region"] in REGIONS,
+          "unsupported combination of V2 region and in-region model")
+    check(type(cfg.get("acceptingRequests", True)) is bool, "acceptingRequests must be boolean")
+    asset = cfg["lambda"]
+    fields(asset, ("bucket", "key", "version"))
+    check(matches(asset["bucket"], BUCKET) and matches(asset["key"], r"[A-Za-z0-9][A-Za-z0-9._/-]{0,500}\.zip")
+          and not any(p in {"", ".", ".."} for p in asset["key"].split("/"))
+          and isinstance(asset["version"], str) and 0 < len(asset["version"]) <= 1024
+          and asset["version"].lower() != "null", "expected versioned Lambda ZIP")
+    image = cfg["runtime"]
+    fields(image, ("repository", "digest"))
+    check(matches(image["repository"], r"[a-z0-9]+(?:[._/-][a-z0-9]+)*")
+          and 2 <= len(image["repository"]) <= 200
+          and matches(image["digest"], r"sha256:[a-f0-9]{64}"), "expected immutable ECR image digest")
+    departments = cfg["departments"]
+    check(type(departments) is dict and 1 <= len(departments) <= 10, "configure 1 to 10 departments")
+    buckets, kbs = [], set()
+    for dep, item in departments.items():
+        check(matches(dep, DEPARTMENT), f"invalid department: {dep}")
+        fields(item, ("label", "bucket", "prefix", "kb"),
+               ("documentKeyId", "keyGenerations", "signingGeneration", "contextFile"))
+        check(isinstance(item["label"], str) and 1 <= len(item["label"]) <= 40
+              and item["label"].isprintable(), f"{dep}: invalid label")
+        bucket, prefix, kb = item["bucket"], item["prefix"], item["kb"]
+        check(matches(bucket, BUCKET) and matches(prefix, r"(?:[A-Za-z0-9][A-Za-z0-9._-]*/)+")
+              and len(prefix) <= 1024, f"{dep}: invalid bucket or fixed prefix")
+        check(not any(bucket == b and (prefix.startswith(p) or p.startswith(prefix)) for b, p in buckets),
+              f"{dep}: overlapping S3 prefix")
+        buckets.append((bucket, prefix))
+        check(matches(kb, r"[a-zA-Z0-9]{10}") and kb not in kbs, f"{dep}: expected distinct KB ID")
+        kbs.add(kb)
+        if "documentKeyId" in item:
+            check(matches(item["documentKeyId"], r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"),
+                  f"{dep}: invalid S3 KMS key ID")
+        if "contextFile" in item:
+            check(matches(item["contextFile"], r"[A-Za-z0-9_-]{1,64}\.txt"), f"{dep}: invalid context filename")
+        generations = item.get("keyGenerations", ["v1"])
+        check(isinstance(generations, list) and 1 <= len(generations) <= 2
+              and all(matches(g, GENERATION) for g in generations)
+              and len(set(generations)) == len(generations)
+              and item.get("signingGeneration", "v1") in generations, f"{dep}: invalid key generations")
+    targets = cfg.get("mcpTargets", {})
+    check(type(targets) is dict and len(targets) <= 2, "at most two managed MCP targets")
+    seen = {logical(INITIAL_TARGET)}
+    for name, target in targets.items():
+        check(matches(name, NAME) and len(name) <= 30 and logical(name) not in seen,
+              f"invalid or conflicting MCP target ID: {name}")
+        seen.add(logical(name))
+        fields(target, ("departments",))
+        scopes = target["departments"]
+        check(isinstance(scopes, list) and scopes and all(isinstance(dep, str) and dep in departments for dep in scopes)
+              and len(set(scopes)) == len(scopes), f"{name}: invalid MCP allowlist")
+
+
+def statement(action, resource, conditions=None, effect="Allow"):
+    doc = {"Effect": effect, "Action": action, "Resource": resource}
+    if conditions:
+        doc["Condition"] = conditions
+    return doc
+
+
+def policy(statements):
+    return {"Version": "2012-10-17", "Statement": list(statements)}
+
+
+def leading(*prefixes):
+    return {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": list(prefixes)},
+            "Null": {"dynamodb:LeadingKeys": "false"}}
+
+
+def dump(data):
+    return json.dumps(data, ensure_ascii=True, separators=(",", ":"))
+
+
+def stack(cfg):
+    validate(cfg)
+    project = cfg["project"]
+    departments = dict(sorted(cfg["departments"].items()))
+    targets = dict(sorted(cfg.get("mcpTargets", {}).items()))
+    resources = {}
+
+    def add(name, kind, purpose, properties, *, depends=(), retain=False):
+        item = {"Type": kind, "Metadata": {"Purpose": purpose}, "Properties": properties}
+        if depends:
+            item["DependsOn"] = list(depends)
+        if retain:
+            item.update(DeletionPolicy="Retain", UpdateReplacePolicy="Retain")
+        resources[name] = item
+
+    def role(name, service, access=(), trust=None):
+        assume = {"Effect": "Allow", "Principal": {"Service": service}, "Action": "sts:AssumeRole"}
+        if trust:
+            assume["Condition"] = trust
+        props = {"AssumeRolePolicyDocument": policy([assume])}
+        if access:
+            props["Policies"] = [{"PolicyName": "Access", "PolicyDocument": policy(access)}]
+        add(name, "AWS::IAM::Role", "専用の実行権限", props)
+
+    def group(name, prefix):
+        add(name, "AWS::Logs::LogGroup", "180日の運用ログ",
+            {"LogGroupName": sub(prefix + "/${AWS::StackName}-" + name), "RetentionInDays": 180}, retain=True)
+
+    asset = cfg["lambda"]
+
+    def function(name, handler, purpose, access, env=None, timeout=10):
+        group(name + "Log", "/aws/lambda")
+        role(name + "Role", "lambda.amazonaws.com", [
+            statement(["logs:CreateLogStream", "logs:PutLogEvents"], att(name + "Log")), *access,
+        ])
+        props = {"Runtime": "python3.12", "Handler": handler, "Role": att(name + "Role"),
+                 "Code": {"S3Bucket": asset["bucket"], "S3Key": asset["key"], "S3ObjectVersion": asset["version"]},
+                 "Timeout": timeout, "LoggingConfig": {"LogGroup": ref(name + "Log")}}
+        if env is not None:
+            props["Environment"] = {"Variables": env}
+        add(name, "AWS::Lambda::Function", purpose, props)
+
+    def http_api(name, stage, purpose):
+        add(name, "AWS::ApiGatewayV2::Api", purpose,
+            {"Name": project + "-" + name.lower(), "ProtocolType": "HTTP"})
+        group(name + "Log", "/aws/apigateway")
+        add(name + "Stage", "AWS::ApiGatewayV2::Stage", "HTTP APIのステージ", {
+            "ApiId": ref(name), "StageName": stage, "AutoDeploy": True,
+            "DefaultRouteSettings": {"ThrottlingRateLimit": 10, "ThrottlingBurstLimit": 20},
+            "AccessLogSettings": {"DestinationArn": att(name + "Log"), "Format": dump({
+                "requestId": "$context.requestId", "route": "$context.routeKey",
+                "status": "$context.status", "latency": "$context.responseLatency",
+            })},
+        })
+
+    def integration(api, fn):
+        add(api + "Integration", "AWS::ApiGatewayV2::Integration", "Lambdaプロキシ統合", {
+            "ApiId": ref(api), "IntegrationType": "AWS_PROXY", "IntegrationUri": att(fn),
+            "PayloadFormatVersion": "2.0", "TimeoutInMillis": 30000,
+        })
+
+    def execute_api(api, path):
+        return sub("arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/" + path,
+                   Api=ref(api))
+
+    def permit_api(name, fn, source):
+        add(name, "AWS::Lambda::Permission", "指定APIからのLambda起動", {
+            "FunctionName": ref(fn), "Action": "lambda:InvokeFunction",
+            "Principal": "apigateway.amazonaws.com", "SourceArn": source,
+        })
+
+    def route(name, api, key, authorization, **extra):
+        add(name, "AWS::ApiGatewayV2::Route", "認証付きHTTPルート", {
+            "ApiId": ref(api), "RouteKey": key, "AuthorizationType": authorization,
+            "Target": sub("integrations/${Integration}", Integration=ref(api + "Integration")), **extra,
+        })
+
+    def schema(*pairs):
+        return [{"AttributeName": n, "KeyType": k} for n, k in pairs]
+
+    table = {"BillingMode": "PAY_PER_REQUEST", "SSESpecification": {"SSEEnabled": True},
+             "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": True},
+             "KeySchema": schema(("pk", "HASH"))}
+    pk = [{"AttributeName": "pk", "AttributeType": "S"}]
+    add("KeyLedger", "AWS::DynamoDB::Table", "システムキー・認可と短寿命nonce", {
+        **table, "AttributeDefinitions": pk,
+        "TimeToLiveSpecification": {"AttributeName": "deleteAfter", "Enabled": True},
+    }, retain=True)
+    add("Conversations", "AWS::DynamoDB::Table", "Runtimeが保存・復元する会話ターン", {
+        "BillingMode": "PAY_PER_REQUEST", "SSESpecification": {"SSEEnabled": True},
+        "AttributeDefinitions": pk + [{"AttributeName": "sk", "AttributeType": "S"}],
+        "KeySchema": schema(("pk", "HASH"), ("sk", "RANGE")),
+        "TimeToLiveSpecification": {"AttributeName": "expiresAt", "Enabled": True},
+    }, retain=True)
+
+    function("Authorizer", "app.handlers.authorize", "強整合のシステムキー認証",
+             [statement("dynamodb:GetItem", att("KeyLedger"), leading("KEY#*"))], {"KEY_TABLE": ref("KeyLedger")})
+    http_api("HttpApi", "$default", "業務システム用HTTP API")
+    integration("HttpApi", "Invoke")
+    add("HttpAuthorizer", "AWS::ApiGatewayV2::Authorizer", "キャッシュなしのREQUEST authorizer", {
+        "ApiId": ref("HttpApi"), "Name": "department-key", "AuthorizerType": "REQUEST",
+        "AuthorizerUri": sub("arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/"
+                             "functions/${AuthorizerArn}/invocations", AuthorizerArn=att("Authorizer")),
+        "AuthorizerPayloadFormatVersion": "2.0", "EnableSimpleResponses": True,
+        "AuthorizerResultTtlInSeconds": 0, "IdentitySource": ["$request.header.X-Department-Key"],
+    })
+    permit_api("InvokeAuthorizer", "Authorizer", sub(
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/authorizers/${AuthorizerId}",
+        Api=ref("HttpApi"), AuthorizerId=ref("HttpAuthorizer")))
+    route("InvokeRoute", "HttpApi", ROUTE, "CUSTOM", AuthorizerId=ref("HttpAuthorizer"))
+    method, path = ROUTE.split()
+    permit_api("InvokeHttpPermission", "Invoke",
+               execute_api("HttpApi", f"$default/{method}" + re.sub(r"\{[^}]+\}", "*", path)))
+
+    account_region = "${AWS::Region}:${AWS::AccountId}:"
+    gateway_name = project + "-tools"
+    role("GatewayRole", "bedrock-agentcore.amazonaws.com", trust={
+        "StringEquals": {"aws:SourceAccount": ref("AWS::AccountId")},
+        "ArnLike": {"aws:SourceArn": arn("bedrock-agentcore:" + account_region + "gateway/" + gateway_name + "-*")},
+    })
+    add("Gateway", "AWS::BedrockAgentCore::Gateway", "共有IAM認証MCP Gateway", {
+        "Name": gateway_name, "RoleArn": att("GatewayRole"), "AuthorizerType": "AWS_IAM", "ProtocolType": "MCP",
+    })
+    runtime_name_prefix = project.replace("-", "_") + "_"
+    log_arn_prefix = "logs:" + account_region + "log-group:/aws/bedrock-agentcore/runtimes/"
+    function("SetRuntimeRetention", "app.log_retention.handler", "Runtime既定ログの保持期間を設定", [
+        statement(["logs:CreateLogGroup", "logs:PutRetentionPolicy"],
+                  arn(log_arn_prefix + runtime_name_prefix + "*-DEFAULT")),
+    ], timeout=30)
+
+    keys, runtimes = {}, {}
+    runtime_arns, ready = [], []
+    for dep, item in departments.items():
+        base = "Department" + logical(dep)
+        runtime, executor = base + "Runtime", base + "Role"
+        name = runtime_name_prefix + dep
+        runtime_arn = att(runtime, "AgentRuntimeArn")
+        runtimes["Arn" + logical(dep)] = runtime_arn
+        runtime_arns.extend([runtime_arn, sub("${RuntimeArn}/endpoint/DEFAULT", RuntimeArn=runtime_arn)])
+
+        keys[dep] = {}
+        for gen in sorted(item.get("keyGenerations", ["v1"])):
+            key = base + "Proof" + logical(gen)
+            keys[dep][gen] = key
+            add(key, "AWS::KMS::Key", f"{dep} の署名鍵 {gen}", {
+                "Description": f"Department proof {dep} {gen}", "KeySpec": "HMAC_256",
+                "KeyUsage": "GENERATE_VERIFY_MAC", "PendingWindowInDays": 7,
+                "KeyPolicy": policy([{"Effect": "Allow", "Principal": {
+                    "AWS": arn("iam::${AWS::AccountId}:root")}, "Action": "kms:*", "Resource": "*"},
+                    {"Effect": "Deny", "Principal": "*", "Action": "kms:GenerateMac", "Resource": "*",
+                     "Condition": {"ArnNotEquals": {"aws:PrincipalArn": att(executor)}}}]),
+            })
+        generation = item.get("signingGeneration", "v1")
+        sign_key = att(keys[dep][generation])
+        bucket = arn("s3:::" + item["bucket"])
+        objects = arn("s3:::" + item["bucket"] + "/" + item["prefix"] + "*")
+        prefixes = [item["prefix"], item["prefix"] + "*"]
+        data = [
+            statement("s3:ListBucket", bucket, {"StringLike": {"s3:prefix": prefixes}}),
+            statement("s3:GetObject", objects),
+            {"Effect": "Deny", "Action": "s3:*", "NotResource": [bucket, objects]},
+            statement("s3:ListBucket", bucket, {"StringNotLike": {"s3:prefix": prefixes}}, "Deny"),
+            {"Effect": "Deny", "NotAction": ["s3:GetObject", "s3:ListBucket"], "Resource": [bucket, objects]},
+            statement("bedrock:Retrieve", arn("bedrock:" + account_region + "knowledge-base/" + item["kb"])),
+            statement("bedrock:InvokeModel", arn("bedrock:${AWS::Region}::foundation-model/" + cfg["model"])),
+        ]
+        if "documentKeyId" in item:
+            data.append(statement("kms:Decrypt", arn("kms:" + account_region + "key/" + item["documentKeyId"]),
+                                  {"StringEquals": {"kms:ViaService": sub("s3.${AWS::Region}.${AWS::URLSuffix}")}}))
+        repo = cfg["runtime"]["repository"]
+        role(executor, "bedrock-agentcore.amazonaws.com", [
+            *data, statement("ecr:GetAuthorizationToken", "*"),
+            statement(["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"],
+                      arn("ecr:" + account_region + "repository/" + repo)),
+            statement(["logs:CreateLogGroup", "logs:DescribeLogStreams"], arn(log_arn_prefix + name + "-*")),
+            statement(["logs:CreateLogStream", "logs:PutLogEvents"], arn(log_arn_prefix + name + "-*:log-stream:*")),
+            statement("logs:DescribeLogGroups", "*"),
+        ], {"StringEquals": {"aws:SourceAccount": ref("AWS::AccountId")},
+            "ArnLike": {"aws:SourceArn": arn("bedrock-agentcore:" + account_region + "*")}})
+        active_tools = [INITIAL_TARGET] + [t for t, options in targets.items() if dep in options["departments"]]
+        variables = {
+            "PROOF_KEY": sign_key, "KEY_GENERATION": generation, "DEPARTMENT": dep,
+            "KB_ID": item["kb"], "MODEL_ID": cfg["model"],
+            "CONVERSATIONS_TABLE": ref("Conversations"),
+            "GATEWAY_ID": att("Gateway", "GatewayIdentifier"), "GATEWAY_URL": att("Gateway", "GatewayUrl"),
+            "TOOLS": dump([f"{t}___{TOOL_NAME}" for t in active_tools]),
+        }
+        if "contextFile" in item:
+            variables["CONTEXT_FILE"] = "/mnt/department/" + item["contextFile"]
+        image_uri = sub("${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/" + repo + "@"
+                        + cfg["runtime"]["digest"])
+        add(runtime, "AWS::BedrockAgentCore::Runtime", f"{dep} 部署のV2 Runtime", {
+            "AgentRuntimeName": name, "RoleArn": att(executor), "PlatformVersion": "V2",
+            "NetworkConfiguration": {"NetworkMode": "PUBLIC"}, "ProtocolConfiguration": "HTTP",
+            "AgentRuntimeArtifact": {"ContainerConfiguration": {"ContainerUri": image_uri}},
+            "EnvironmentVariables": variables, "FilesystemConfigurations": [{"S3BucketMount": {
+                "Bucket": item["bucket"], "Prefix": item["prefix"], "MountPath": "/mnt/department",
+            }}],
+            "LifecycleConfiguration": {"IdleRuntimeSessionTimeout": 60, "MaxLifetime": 120},
+        })
+        scope = {"ArnEquals": {"aws:AgentCoreRuntimeSourceArn": runtime_arn}}
+        conversation_scope = {**scope,
+            "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [dep + "#${aws:AgentCoreRuntimeSourceSid}"]},
+            "Null": {"dynamodb:LeadingKeys": "false", "aws:AgentCoreRuntimeSourceSid": "false"},
+        }
+        add(base + "SessionPolicy", "AWS::IAM::Policy", "V2セッションの署名・Gateway・会話権限", {
+            "PolicyName": "RuntimeSession", "Roles": [ref(executor)],
+            "PolicyDocument": policy([statement("kms:GenerateMac", sign_key, scope),
+                statement("kms:GenerateMac", [att(k) for k in keys[dep].values()],
+                          {"ArnNotEquals": {"aws:AgentCoreRuntimeSourceArn": runtime_arn}}, "Deny"),
+                statement("bedrock-agentcore:InvokeGateway", att("Gateway", "GatewayArn"), scope),
+                statement(["dynamodb:GetItem", "dynamodb:Query"], att("Conversations"), conversation_scope),
+                statement("dynamodb:PutItem", att("Conversations"), {
+                    **conversation_scope, "StringEquals": {"dynamodb:EnclosingOperation": "TransactWriteItems"},
+                }),
+            ]),
+        })
+        guard = policy([
+            {"Effect": "Deny", "Principal": "*", "Resource": "${RuntimeArn}",
+             "Action": ["bedrock-agentcore:InvokeAgentRuntime", "bedrock-agentcore:InvokeAgentRuntimeForUser",
+                        "bedrock-agentcore:InvokeAgentRuntimeCommand"],
+             "Condition": {"ArnNotEquals": {"aws:PrincipalArn": "${InvokerArn}"}}},
+            {"Effect": "Allow", "Principal": {"AWS": "${InvokerArn}"},
+             "Action": "bedrock-agentcore:InvokeAgentRuntime", "Resource": "${RuntimeArn}"},
+        ])
+        add(base + "InvokeGuard", "AWS::BedrockAgentCore::ResourcePolicy", "直接起動を呼び出しLambdaに限定", {
+            "ResourceArn": runtime_arn, "Policy": sub(dump(guard), RuntimeArn=runtime_arn, InvokerArn=att("InvokeRole")),
+        })
+        add(base + "RuntimeLog", "Custom::RuntimeLogRetention", "既定Runtimeログを180日に設定", {
+            "ServiceToken": att("SetRuntimeRetention"), "ServiceTimeout": 60,
+            "LogGroupName": sub("/aws/bedrock-agentcore/runtimes/${RuntimeId}-DEFAULT",
+                                RuntimeId=att(runtime, "AgentRuntimeId")),
+        })
+        ready += [base + "SessionPolicy", base + "InvokeGuard", base + "RuntimeLog"]
+
+    function("Invoke", "app.handlers.invoke", "認可済み部署のRuntimeを即時起動", [
+        statement("bedrock-agentcore:InvokeAgentRuntime", runtime_arns),
+    ], {"RUNTIMES": sub(dump({
+        dep: "${Arn" + logical(dep) + "}" for dep in departments
+    }), **runtimes), "ACCEPTING_REQUESTS": str(cfg.get("acceptingRequests", True)).lower()},
+         timeout=INVOKE_TIMEOUT)
+
+    def tool_access(allowed):
+        return [statement("kms:VerifyMac", [att(k) for dep in allowed for k in keys[dep].values()]),
+                statement("dynamodb:PutItem", att("KeyLedger"), leading("NONCE#*"))]
+
+    def tool_env(target, allowed):
+        keys_json = {dep: {gen: "${" + k + "}" for gen, k in keys[dep].items()} for dep in allowed}
+        return {"KEY_TABLE": ref("KeyLedger"), "GATEWAY_ID": att("Gateway", "GatewayIdentifier"),
+                "VERIFY_KEYS": sub(dump(keys_json), **{k: att(k) for dep in allowed for k in keys[dep].values()}),
+                "ALLOWED_DEPARTMENTS": dump(allowed), "TARGET_NAME": target,
+                "LABELS": dump({dep: departments[dep]["label"] for dep in allowed})}
+
+    function("Tool", "app.tools.gateway_tool", "初期Gatewayツールの部署認可",
+             tool_access(list(departments)), tool_env(INITIAL_TARGET, list(departments)))
+    downstream = [statement("lambda:InvokeFunction", att("Tool"))]
+    iam = {"CredentialProviderType": "GATEWAY_IAM_ROLE"}
+
+    def gateway_target(name, target, description, configuration, credentials, dependencies=()):
+        add(name, "AWS::BedrockAgentCore::GatewayTarget", description, {
+            "GatewayIdentifier": att("Gateway", "GatewayIdentifier"), "Name": target,
+            "MetadataConfiguration": {"AllowedRequestHeaders": [PROOF_HEADER]},
+            "CredentialProviderConfigurations": [credentials], "TargetConfiguration": {"Mcp": configuration},
+        }, depends=("GatewayTargetsPolicy", *dependencies))
+
+    gateway_target("InitialTarget", INITIAL_TARGET, "初期Lambdaツール登録", {
+        "Lambda": {"LambdaArn": att("Tool"), "ToolSchema": {"InlinePayload": [
+            {"Name": TOOL_NAME, "Description": "Show the verified department.", "InputSchema": {"Type": "object"}},
+        ]}},
+    }, iam)
+    for target, options in targets.items():
+        name = "Mcp" + logical(target)
+        api = name + "Api"
+        allowed = sorted(options["departments"])
+        http_api(api, STAGE, "MCPカタログ・業務用IAM認証HTTP API")
+        function(name, "app.tools.mcp", "管理下MCPのカタログと署名検証",
+                 tool_access(allowed), {**tool_env(target, allowed), "GATEWAY_ROLE_ARN": att("GatewayRole")})
+        integration(api, name)
+        route(name + "Route", api, "ANY /mcp", "AWS_IAM")
+        permit_api(name + "Invoke", name, execute_api(api, STAGE + "/*/mcp"))
+        downstream.append(statement("execute-api:Invoke", execute_api(api, STAGE + "/POST/mcp")))
+        gateway_target(name + "Target", target, "管理下MCPサーバー登録", {"McpServer": {
+            "Endpoint": sub("${ApiUrl}/" + STAGE + "/mcp", ApiUrl=att(api, "ApiEndpoint")),
+            "ListingMode": "DEFAULT",
+        }}, {**iam, "CredentialProvider": {"IamCredentialProvider": {"Service": "execute-api"}}},
+            (name + "Route", name + "Invoke", api + "Stage"))
+        ready.append(name + "Target")
+    add("GatewayTargetsPolicy", "AWS::IAM::Policy", "Gateway送信先の呼び出し許可", {
+        "PolicyName": "Targets", "Roles": [ref("GatewayRole")], "PolicyDocument": policy(downstream),
+    })
+
+    resources["HttpApiStage"]["DependsOn"] = ["InitialTarget", "InvokeRoute", "InvokeAuthorizer",
+                                               "InvokeHttpPermission", *ready]
+
+    return {"AWSTemplateFormatVersion": "2010-09-09", "Description": "Department AgentCore Runtime",
+            "Resources": resources, "Outputs": {"ApiUrl": {"Value": att("HttpApi", "ApiEndpoint")},
+                                                "GatewayRoleArn": {"Value": att("GatewayRole")}}}
+
+
+def yaml_template(config):
+    return yaml.dump(stack(config), Dumper=TemplateDumper, sort_keys=False, allow_unicode=True, width=130)
+
+
+class TemplateDumper(yaml.SafeDumper):
+    def ignore_aliases(self, _data):
+        return True
+
+
+def inventory(template):
+    result = ["# CloudFormation リソース一覧", "", "サンプル設定の生成済みテンプレートから作成。", "",
+              "| 論理名 | AWS リソース型 | 役割 | 所有と増設時の挙動 |", "| --- | --- | --- | --- |"]
+    for name, resource in sorted(template["Resources"].items()):
+        if name.startswith("Department"):
+            behavior = "作成。部署ごとに追加"
+        elif name.startswith("Mcp"):
+            behavior = "作成。MCPターゲットごとに追加"
+        elif name in {"Invoke", "InvokeRole", "Tool", "ToolRole", "GatewayTargetsPolicy", "HttpApiStage"}:
+            behavior = "作成。増設で設定・参照を更新"
+        else:
+            behavior = "作成。増設でも共有"
+        tick = chr(96)
+        result.append(f"| {tick}{name}{tick} | {tick}{resource['Type']}{tick} | "
+                      f"{resource['Metadata']['Purpose']} | {behavior} |")
+    for resource, purpose in (("S3バケット／プレフィックス", "部署資料"), ("Bedrock Knowledge Base", "部署検索"),
+                              ("ECRリポジトリ／ダイジェスト", "Runtimeアセット"),
+                              ("S3バケット／ZIP ObjectVersion", "Lambdaアセット"),
+                              ("S3暗号化用KMSキー（任意）", "資料の復号")):
+        result.append(f"| — | {resource} | {purpose} | 既存参照 |")
+    return "\n".join(result) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / "config.json")
+    parser.add_argument("--inventory", action="store_true")
+    args = parser.parse_args()
+    try:
+        cfg = json.loads(args.config.read_text(encoding="utf-8"))
+        out = ROOT / "out"
+        out.mkdir(exist_ok=True)
+        path = out / "template.yaml"
+        path.write_text(yaml_template(cfg), encoding="utf-8")
+        print(path.relative_to(ROOT))
+        if args.inventory:
+            generated = yaml.safe_load(path.read_text(encoding="utf-8"))
+            (out / "resources.md").write_text(inventory(generated), encoding="utf-8")
+    except (OSError, TypeError, ValueError) as exc:
+        parser.exit(2, f"{exc}\n")
+
+
+if __name__ == "__main__":
+    main()
