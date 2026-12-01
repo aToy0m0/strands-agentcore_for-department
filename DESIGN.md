@@ -1,6 +1,6 @@
 # 部署用 AgentCore Runtime の設計
 
-業務システムからの1リクエストで、許可された部署の Runtime を1回起動し、同じリクエストで結果を返す。初期部署は営業部、サポート部、システム部。部署ごとに Runtime、実行ロール、署名鍵、既存S3プレフィックスと既存KBを対応付ける。キー認証と会話履歴のDynamoDBテーブルは用途別に共有する。
+業務システムからの1リクエストで、許可された部署の Runtime を1回起動し、同じリクエストで結果を返す。初期部署は営業部、サポート部、システム部。部署ごとに Runtime、実行ロール、署名鍵、既存S3マウントと既存KBを複数対応付けられる。キー認証と会話履歴のDynamoDBテーブルは用途別に共有する。
 
 ## HTTP API と起動制御
 
@@ -32,13 +32,13 @@ GenUの実装は、認証済みの主体と会話の紐付け、DynamoDBでの�
 
 ## 部署のS3とKB
 
-V2 microVM ARM64で、CFnの PlatformVersion と FilesystemConfigurations[].S3BucketMount に既存一般用途バケット、固定プレフィックス、/mnt/department を渡す。複数部署が同一バケットを参照する通常構成ではプレフィックスの重複を生成時に拒否する。AWS API側の対応項目は platformVersion と filesystemConfigurations[].s3BucketMount。
+V2 microVM ARM64で、CFnの PlatformVersion と FilesystemConfigurations[].S3BucketMount に既存一般用途バケット、固定プレフィックス、固有の `/mnt/<名前>` を各マウントに渡す。1部署あたりAWSの上限である5件まで指定できる。AWS API側の対応項目は platformVersion と filesystemConfigurations[].s3BucketMount。
 
-IAMは対象プレフィックスの ListBucket と配下の GetObject を許可し、別バケット・別プレフィックス・書き込みを明示拒否する。SSE-KMS時は設定した既存鍵のDecryptをリージョン内のS3経由に限定する。ListBucketのprefix条件はHeadBucketにも影響し得るため、実環境の疎通時にコールドマウントを確認する。マウントの読み取りは任意の固定 contextFile を設定した場合にRuntimeが利用する。
+IAMは対象プレフィックスの ListBucket と配下の GetObject を許可し、別バケット・別プレフィックス・書き込みを明示拒否する。SSE-KMS時は設定した既存鍵のDecryptをリージョン内のS3経由に限定する。ListBucketのprefix条件はHeadBucketにも影響し得るため、実環境の疎通時にコールドマウントを確認する。バケットごとの許可プレフィックスを一覧制御でまとめ、同じバケットの別マウントも使えるようにする。Runtimeは各マウントに任意で指定した固定 `contextFile` の先頭2,000文字を推論の資料に加える。
 
-既存Customer-managed KBは同じリージョン・アカウントの部署固有IDを参照し、Retrieveを対応ARNに限定する。RetrieveAndGenerateはKB単位のリソース制約を指定できない。初期の推論は同一リージョンのAmazon Nova Liteを非ストリームのConverseで呼ぶ。KBの取り込み内容は所有者が確認する。[CFn Runtime](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrockagentcore-runtime.html) [Runtimeファイルシステム](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html) [Bedrock IAM認可表](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html) [Nova Lite提供リージョン](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)
+同じリージョン・アカウントの既存KBを部署ごとに最大5件指定し、Retrieveを対応ARNに限定する。Runtimeは設定順に各KBを検索して最大3件ずつ取得し、固定ファイルや他の資料と合わせて1回の推論に渡す。検索の失敗や実行期限到達は呼び出しエラーとして扱う。RetrieveAndGenerateはKB単位のリソース制約を指定できない。初期の推論は同一リージョンのAmazon Nova Liteを非ストリームのConverseで呼ぶ。KBの取り込み内容は所有者が確認する。[CFn Runtime](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrockagentcore-runtime.html) [Runtimeファイルシステム](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html) [Bedrock IAM認可表](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html) [Nova Lite提供リージョン](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)
 
-通常構成は重複する固定プレフィックスとKB IDを拒否する。承認された合成データの検証に限り、`environment: verification` と `allowSharedVerificationData: true` の両方を指定すると、部署間で同一の固定プレフィックスとKBを参照できる。親子プレフィックスの重なりは引き続き拒否する。Runtime・ロール・署名鍵・会話の分離は維持する。
+通常構成は重複する固定プレフィックスとKB IDを拒否する。承認された合成データの検証に限り、`environment: verification` と `allowSharedVerificationData: true` の両方を指定すると、部署間で同一の固定プレフィックスとKBを参照できる。同じ部署内の再指定と親子プレフィックスの重なりは、検証環境でも拒否する。Runtime・ロール・署名鍵・会話の分離は維持する。
 
 ## 共有Gatewayのツール認可
 

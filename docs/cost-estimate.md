@@ -36,7 +36,7 @@ Bedrockの入出力トークン費用を全部署共通で抑えるには、任�
 
 ## 既存の Knowledge Base と資料にかかる費用
 
-- **Bedrock Managed Knowledge Base** を参照する場合、標準 `Retrieve` は 1,000 回あたり 1 USD なので、例の月 10,000 回なら **10 USD** を小計に加えます。インデックス保存は原データ 1 GB あたり月 5 USD です。既存 KB の固定保管費は、その所有者の費用として見積もります。[Bedrock Knowledge Bases 料金](https://aws.amazon.com/bedrock/pricing/)
+- **Bedrock Managed Knowledge Base** を参照する場合、標準 `Retrieve` は 1,000 回あたり 1 USD なので、月 10,000 リクエストで各1件のKBを検索するなら **10 USD** を小計に加えます。複数KBを設定する場合はリクエスト数に各部署のKB数を掛けて検索回数を見積もります。インデックス保存は原データ 1 GB あたり月 5 USD です。既存 KB の固定保管費は、その所有者の費用として見積もります。[Bedrock Knowledge Bases 料金](https://aws.amazon.com/bedrock/pricing/)
 - **自分でストレージを管理する KB** の場合は、検索用埋め込みモデル、ベクトルストアの検索・計算・保管、必要な取り込み・再同期などを構成ごとに積み上げます。上の Managed Knowledge Base 用の `Retrieve` 単価を流用しないでください。[Bedrock Knowledge Bases 料金](https://aws.amazon.com/bedrock/pricing/)
 - 部署資料 S3 と配布 S3 は、保存容量、GET・LIST・PUT などの操作数、ストレージクラスの取得料金、データ転送を分けて積み上げます。SSE-KMS の復号、追加 MCP ターゲットを使う場合の HTTP API・Lambda・Gateway・MAC・nonce 書き込み、ログ検索は利用量に応じて加算します。ツールの検索機能やインデックスが課金対象となる構成では Gateway の Search API と索引料金も加えます。[S3 料金](https://aws.amazon.com/s3/pricing/) · [KMS 料金](https://aws.amazon.com/kms/pricing/) · [AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/)
 

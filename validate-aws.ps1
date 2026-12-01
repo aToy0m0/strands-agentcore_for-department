@@ -61,7 +61,10 @@ try {
                 throw 'Existing key ledger TTL must be enabled on deleteAfter.'
             }
         }
-        $buckets = @($settings.lambda.bucket) + @($settings.departments.PSObject.Properties.Value.bucket)
+        $mounts = foreach ($department in $settings.departments.PSObject.Properties.Value) {
+            if ($department.PSObject.Properties['s3Mounts']) { $department.s3Mounts } else { $department }
+        }
+        $buckets = @($settings.lambda.bucket) + @($mounts.bucket)
         foreach ($bucket in ($buckets | Sort-Object -Unique)) {
             $location = aws s3api get-bucket-location --bucket $bucket --expected-bucket-owner $account --query 'LocationConstraint' --output text @awsOptions
             if ($LASTEXITCODE -ne 0) { throw 'S3 bucket owner or location check failed.' }
@@ -88,13 +91,18 @@ try {
         }
         aws bedrock get-foundation-model --model-identifier $settings.model @awsOptions | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Bedrock foundation model check failed.' }
-        foreach ($department in $settings.departments.PSObject.Properties) {
-            $status = aws bedrock-agent get-knowledge-base --knowledge-base-id $department.Value.kb --query 'knowledgeBase.status' --output text @awsOptions
-            if ($LASTEXITCODE -ne 0 -or $status -ne 'ACTIVE') { throw 'A departmental Knowledge Base is unavailable.' }
-            if ($department.Value.documentKeyId) {
-                aws kms describe-key --key-id $department.Value.documentKeyId @awsOptions | Out-Null
-                if ($LASTEXITCODE -ne 0) { throw 'A departmental S3 KMS key is unavailable.' }
+        foreach ($department in $settings.departments.PSObject.Properties.Value) {
+            $knowledgeBases = if ($department.PSObject.Properties['knowledgeBases']) {
+                $department.knowledgeBases
+            } else { $department.kb }
+            foreach ($kb in $knowledgeBases) {
+                $status = aws bedrock-agent get-knowledge-base --knowledge-base-id $kb --query 'knowledgeBase.status' --output text @awsOptions
+                if ($LASTEXITCODE -ne 0 -or $status -ne 'ACTIVE') { throw 'A departmental Knowledge Base is unavailable.' }
             }
+        }
+        foreach ($keyId in ($mounts.documentKeyId | Where-Object { $_ } | Sort-Object -Unique)) {
+            aws kms describe-key --key-id $keyId @awsOptions | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'A departmental S3 KMS key is unavailable.' }
         }
         'Read-only asset checks passed.'
     }

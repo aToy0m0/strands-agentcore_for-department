@@ -25,11 +25,18 @@ Python で CloudFormation テンプレートを生成し、部署共通の Runti
 | `region`, `model` | 配置リージョンと生成器が許可するモデル。AWS CLI のリージョンにも `region` を使う |
 | `lambda.bucket`, `lambda.key`, `lambda.version` | 配布用バケット、ZIP のキー、アップロード応答に含まれる `VersionId` |
 | `runtime.bucket`, `runtime.key`, `runtime.version` | 同じ配布用バケット、Runtime 専用 ZIP のキー、アップロード応答の `VersionId`。両ZIPのキーは部署資料のマウント範囲外に置く |
-| `departments` | 安定した部署 ID ごとに `label`, `bucket`, 末尾が `/` の `prefix`, `kb` を指定。必要に応じて `documentKeyId` と、マウントした部署プレフィックス直下の UTF-8 テキスト名 `contextFile` を指定する |
+| `departments` | 安定した部署 ID ごとに `label`、`knowledgeBases` と `s3Mounts` を指定する |
 | `environment`, `allowSharedVerificationData` | 既定は `production` と `false`。同一の資料参照を許可するのは、承認済みの独立した検証スタックで `verification` と `true` を指定したときのみ。検証用の資料・KBを使い、通常スタックとは別の `project` を指定する |
 | `existingKeyLedgerName` | 任意。同一アカウント・リージョンで保持したキー台帳の物理名。省略すると新規作成する。設定例では省略している |
 | `mcpTargets` | 管理対象の追加ターゲット。初期構成は空のオブジェクト。追加方法は後述 |
 | `acceptingRequests` | 既定は `true`。計画停止時に `false` を適用すると認証・認可を通過した新規リクエストに `503` を返す |
+
+### 部署の資料参照を設定する
+
+- `knowledgeBases` に既存KBのIDを1〜5件指定します。1リクエストにつき設定順に各KBを検索し、最大3件ずつ取得します。参照先が増えると検索時間と費用も増えます。
+- `s3Mounts` に1〜5件指定します。各項目には `bucket`、末尾が `/` の `prefix`、部署内で一意の `mountPath`（例 `/mnt/archive`）が必要です。暗号化には必要に応じて `documentKeyId` を指定します。任意の `contextFile` にはマウント直下のUTF-8テキスト名を指定します。指定したファイルだけを推論用に読み込みます。
+- 従来の `kb` と、`bucket`・`prefix`・任意の `documentKeyId`／`contextFile` も読み込めます。新旧の指定はKBとS3それぞれで片方に統一します。旧S3形式のマウント先は `/mnt/department` のままです。
+- 参照先は同じアカウント・リージョンに置きます。本番では部署をまたいで同じKBまたは重複するS3範囲を割り当てられません。構成変更時は新しいRuntime ZIPを発行し、該当部署で全マウントのコールド起動と各KBの検索、別部署への拒否を確認します。
 
 まずサンプル値のまま生成し、ローカルテストと ZIP の検査を行います。実環境向けの生成は 両 ZIP の VersionIdを取得してから再実行します。
 
@@ -110,15 +117,21 @@ Invoke-DeploymentAws $readProfile @('s3api','get-bucket-location','--bucket',$cf
 Invoke-DeploymentAws $readProfile @('s3api','get-bucket-versioning','--bucket',$cfg.lambda.bucket,
     '--expected-bucket-owner',$identity.Account)
 foreach ($dept in $cfg.departments.Values) {
-    Invoke-DeploymentAws $readProfile @('s3api','get-bucket-location','--bucket',$dept.bucket,
-        '--expected-bucket-owner',$identity.Account)
-    Invoke-DeploymentAws $readProfile @('s3api','list-objects-v2','--bucket',$dept.bucket,'--prefix',$dept.prefix,
-        '--max-items','1','--query','KeyCount')
-    Invoke-DeploymentAws $readProfile @('bedrock-agent','get-knowledge-base','--knowledge-base-id',$dept.kb,
-        '--query','knowledgeBase.[knowledgeBaseArn,status]')
-    if ($dept.documentKeyId) {
-        Invoke-DeploymentAws $readProfile @('kms','describe-key','--key-id',$dept.documentKeyId,
-            '--query','KeyMetadata.[Arn,KeyState]')
+    $mounts = if ($dept.ContainsKey('s3Mounts')) { $dept.s3Mounts } else { $dept }
+    foreach ($mount in $mounts) {
+        Invoke-DeploymentAws $readProfile @('s3api','get-bucket-location','--bucket',$mount.bucket,
+            '--expected-bucket-owner',$identity.Account)
+        Invoke-DeploymentAws $readProfile @('s3api','list-objects-v2','--bucket',$mount.bucket,'--prefix',$mount.prefix,
+            '--max-items','1','--query','KeyCount')
+        if ($mount.documentKeyId) {
+            Invoke-DeploymentAws $readProfile @('kms','describe-key','--key-id',$mount.documentKeyId,
+                '--query','KeyMetadata.[Arn,KeyState]')
+        }
+    }
+    $knowledgeBases = if ($dept.ContainsKey('knowledgeBases')) { $dept.knowledgeBases } else { $dept.kb }
+    foreach ($kb in $knowledgeBases) {
+        Invoke-DeploymentAws $readProfile @('bedrock-agent','get-knowledge-base','--knowledge-base-id',$kb,
+            '--query','knowledgeBase.[knowledgeBaseArn,status]')
     }
 }
 ```

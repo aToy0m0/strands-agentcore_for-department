@@ -58,6 +58,10 @@
 `existingKeyLedgerName` を指定した構成ではキー台帳を既存参照に切り替える。
 CloudFormationの `KeyLedger` は生成されず、`KeyLedgerName` 出力は参照先の名前になる。
 
+## 部署の資料参照先を増やす場合
+
+S3マウントと既存KBは、各部署Runtimeのファイルシステム設定、環境変数、実行ロールに追加します。既存バケット・プレフィックス・KBを参照するため、スタックのリソース数は増えません。
+
 ## コスト制御を有効にした場合
 
 追加で作成するAWSリソースはDynamoDBテーブル `BudgetLedger` の1つです。既存の部署RuntimeのIAMポリシーに台帳アクセスを追加し、CloudFormation出力 `BudgetLedgerName` で台帳名を確認できます。

@@ -116,6 +116,28 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.ddb.get_item.call_args.kwargs["Key"]["pk"]["S"], "sales#" + "a" * 64)
         self.ddb.transact_write_items.assert_called_once()
 
+    def test_multiple_knowledge_bases_and_context_files_feed_one_inference(self):
+        from io import StringIO
+
+        cfg = {**self.cfg, "KB_IDS": '["EXAMPLE001","EXAMPLE004"]',
+               "CONTEXT_FILES": '["/mnt/one/first.txt","/mnt/two/second.txt"]'}
+        cfg.pop("KB_ID")
+        self.kb.retrieve.side_effect = [
+            {"retrievalResults": [{"content": {"text": "first KB"}}]},
+            {"retrievalResults": [{"content": {"text": "second KB"}}]},
+        ]
+        local_files = {"/mnt/one/first.txt": "first file", "/mnt/two/second.txt": "second file"}
+        with patch.object(runtime.boto3, "Session", return_value=self.session), \
+                patch.object(runtime, "department_tools", return_value=[]), \
+                patch("builtins.open", side_effect=lambda path, **kwargs: StringIO(local_files[path])):
+            result = runtime.run({**self.call, "newConversation": True}, cfg)
+        self.assertTrue(result["ok"])
+        self.assertEqual([call.kwargs["knowledgeBaseId"] for call in self.kb.retrieve.call_args_list],
+                         ["EXAMPLE001", "EXAMPLE004"])
+        self.bedrock.converse.assert_called_once()
+        context = self.bedrock.converse.call_args.kwargs["messages"][-1]["content"][1]["text"]
+        self.assertIn('["first KB", "second KB", "first file", "second file"]', context)
+
     def test_read_or_commit_failure_is_not_an_empty_history_success(self):
         self.ddb.get_item.side_effect = OSError("sensitive output")
         with patch.object(runtime.boto3, "Session", return_value=self.session), \

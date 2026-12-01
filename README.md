@@ -8,6 +8,8 @@ API Gateway の HTTP API は Lambda オーソライザーでシステム別キ�
 
 Runtime は会話履歴を DynamoDB に保存し、同じ会話 ID で呼び出されたときに読み込みます。各ターンは保存から 7 日で参照対象外になり、DynamoDB TTL が期限切れの項目を自動削除します。
 
+部署ごとに複数の既存Knowledge BaseとS3プレフィックスを参照できます。設定例では営業部に2組の参照先を指定しています。[設定と運用](docs/operations.md#部署の資料参照を設定する)
+
 ## 構成図
 
 ![業務システムから部署別 AgentCore Runtime を同期起動する構成](docs/architecture/01-overview.png)

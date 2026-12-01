@@ -11,7 +11,12 @@ import generate
 
 class TemplateTests(unittest.TestCase):
     def setUp(self):
-        self.config = json.loads(Path("config.example.json").read_text(encoding="utf-8"))
+        self.example = json.loads(Path("config.example.json").read_text(encoding="utf-8"))
+        # Exercise compatibility by expressing the first source of each sample department in the old format.
+        self.config = copy.deepcopy(self.example)
+        for department in self.config["departments"].values():
+            mount = department.pop("s3Mounts")[0]
+            department.update(bucket=mount["bucket"], prefix=mount["prefix"], kb=department.pop("knowledgeBases")[0])
         self.base = generate.stack(self.config)["Resources"]
 
     def test_initial_shape_and_explicit_log_retention(self):
@@ -141,6 +146,49 @@ class TemplateTests(unittest.TestCase):
         tool = self.base["ToolRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
         self.assertEqual(auth[1]["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], ["KEY#*"])
         self.assertEqual(tool[2]["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], ["NONCE#*"])
+
+    def test_multiple_sources_keep_resources_and_scope_by_bucket(self):
+        self.assertEqual(set(generate.stack(self.example)["Resources"]), set(self.base))
+        cfg = copy.deepcopy(self.config)
+        sales = cfg["departments"]["sales"]
+        sales.pop("kb")
+        sales.pop("bucket")
+        sales.pop("prefix")
+        sales.update(knowledgeBases=["EXAMPLE001", "EXAMPLE004"], s3Mounts=[
+            {"bucket": "example-department-data", "prefix": "sales/", "mountPath": "/mnt/primary"},
+            {"bucket": "example-department-data", "prefix": "sales-archive/", "mountPath": "/mnt/archive",
+             "contextFile": "archive.txt"},
+            {"bucket": "example-secondary-data", "prefix": "sales/", "mountPath": "/mnt/secondary"},
+        ])
+        resources = generate.stack(cfg)["Resources"]
+        self.assertEqual(set(resources), set(self.base))
+        self.assertEqual(resources["DepartmentSupportRuntime"], self.base["DepartmentSupportRuntime"])
+        properties = resources["DepartmentSalesRuntime"]["Properties"]
+        self.assertEqual([cfg["S3BucketMount"]["MountPath"] for cfg in properties["FilesystemConfigurations"]],
+                         ["/mnt/primary", "/mnt/archive", "/mnt/secondary"])
+        self.assertEqual(json.loads(properties["EnvironmentVariables"]["KB_IDS"]), sales["knowledgeBases"])
+        self.assertEqual(json.loads(properties["EnvironmentVariables"]["CONTEXT_FILES"]), ["/mnt/archive/archive.txt"])
+        data = resources["DepartmentSalesRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        denies = {s["Resource"]["Fn::Sub"]: s["Condition"]["StringNotLike"]["s3:prefix"] for s in data
+                  if s.get("Action") == "s3:ListBucket" and s["Effect"] == "Deny"}
+        self.assertEqual(denies, {
+            "arn:${AWS::Partition}:s3:::example-department-data": ["sales/", "sales/*", "sales-archive/", "sales-archive/*"],
+            "arn:${AWS::Partition}:s3:::example-secondary-data": ["sales/", "sales/*"],
+        })
+        retrieve = [s["Resource"]["Fn::Sub"].split("/")[-1] for s in data if s.get("Action") == "bedrock:Retrieve"]
+        self.assertEqual(retrieve, sales["knowledgeBases"])
+        for case, message in (
+            ({"kb": "EXAMPLE001"}, "knowledgeBases or kb"),
+            ({"knowledgeBases": ["EXAMPLE001", "EXAMPLE002"]}, "distinct KB"),
+            ({"knowledgeBases": ["EXAMPLE001", "EXAMPLE001"]}, "distinct KB"),
+            ({"s3Mounts": [{**m, "mountPath": "/mnt/same"} for m in sales["s3Mounts"]]}, "mountPath"),
+            ({"s3Mounts": [sales["s3Mounts"][0], {**sales["s3Mounts"][1], "prefix": "support/sub/"}]}, "overlapping"),
+            ({"s3Mounts": sales["s3Mounts"] * 2}, "1 to 5 S3 mounts"),
+        ):
+            invalid = copy.deepcopy(cfg)
+            invalid["departments"]["sales"].update(case)
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, message):
+                generate.stack(invalid)
 
     def test_reject_invalid_scope(self):
         invalid = copy.deepcopy(self.config)

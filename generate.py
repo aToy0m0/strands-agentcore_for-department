@@ -16,6 +16,8 @@ MODEL = "amazon.nova-lite-v1:0"
 NAME = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
 BUCKET = r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]"
 STAGE = "mcp"
+MAX_MOUNTS = 5
+MAX_KNOWLEDGE_BASES = 5
 
 
 def ref(name):
@@ -63,6 +65,15 @@ def validate_zip(asset, name):
               "runtime: invalid distribution KMS key ID")
 
 
+def department_sources(item):
+    mounts = item.get("s3Mounts")
+    if "s3Mounts" not in item:
+        mounts = [{**{key: item[key] for key in ("bucket", "prefix", "documentKeyId", "contextFile")
+                      if key in item}, "mountPath": "/mnt/department"}]
+    kbs = item["knowledgeBases"] if "knowledgeBases" in item else [item["kb"]]
+    return mounts, kbs
+
+
 def validate(cfg):
     fields(cfg, ("project", "region", "model", "lambda", "runtime", "departments"),
            ("mcpTargets", "acceptingRequests", "environment", "allowSharedVerificationData", "existingKeyLedgerName",
@@ -89,26 +100,44 @@ def validate(cfg):
     buckets, kbs = [], set()
     for dep, item in departments.items():
         check(matches(dep, DEPARTMENT), f"invalid department: {dep}")
-        fields(item, ("label", "bucket", "prefix", "kb"),
-               ("documentKeyId", "keyGenerations", "signingGeneration", "contextFile"))
+        legacy_mount = {"bucket", "prefix", "documentKeyId", "contextFile"}
+        fields(item, ("label",), (*sorted(legacy_mount), "kb", "s3Mounts", "knowledgeBases",
+                                  "keyGenerations", "signingGeneration"))
         check(isinstance(item["label"], str) and 1 <= len(item["label"]) <= 40
               and item["label"].isprintable(), f"{dep}: invalid label")
-        bucket, prefix, kb = item["bucket"], item["prefix"], item["kb"]
-        check(matches(bucket, BUCKET) and matches(prefix, r"(?:[A-Za-z0-9][A-Za-z0-9._-]*/)+")
-              and len(prefix) <= 1024, f"{dep}: invalid bucket or fixed prefix")
-        check(not any(bucket == b and (prefix.startswith(p) or p.startswith(prefix))
-                      and not (share and prefix == p) for b, p in buckets),
-              f"{dep}: overlapping S3 prefix")
-        check(not any(bucket == cfg[artifact]["bucket"] and cfg[artifact]["key"].startswith(prefix)
-                      for artifact in ("lambda", "runtime")), f"{dep}: distribution ZIP is within the data prefix")
-        buckets.append((bucket, prefix))
-        check(matches(kb, r"[a-zA-Z0-9]{10}") and (share or kb not in kbs), f"{dep}: expected distinct KB ID")
-        kbs.add(kb)
-        if "documentKeyId" in item:
-            check(matches(item["documentKeyId"], r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"),
-                  f"{dep}: invalid S3 KMS key ID")
-        if "contextFile" in item:
-            check(matches(item["contextFile"], r"[A-Za-z0-9_-]{1,64}\.txt"), f"{dep}: invalid context filename")
+        check(not (legacy_mount & item.keys()) if "s3Mounts" in item else {"bucket", "prefix"} <= item.keys(),
+              f"{dep}: configure s3Mounts or the legacy S3 fields")
+        check(("knowledgeBases" in item) != ("kb" in item),
+              f"{dep}: configure knowledgeBases or kb")
+        mounts, department_kbs = department_sources(item)
+        check(isinstance(mounts, list) and 1 <= len(mounts) <= MAX_MOUNTS,
+              f"{dep}: configure 1 to {MAX_MOUNTS} S3 mounts")
+        paths = set()
+        for mount in mounts:
+            fields(mount, ("bucket", "prefix", "mountPath"), ("documentKeyId", "contextFile"))
+            bucket, prefix, path = mount["bucket"], mount["prefix"], mount["mountPath"]
+            check(matches(bucket, BUCKET) and matches(prefix, r"(?:[A-Za-z0-9][A-Za-z0-9._-]*/)+")
+                  and len(prefix) <= 1024, f"{dep}: invalid bucket or fixed prefix")
+            check(matches(path, r"/mnt/[A-Za-z0-9._-]{1,195}") and path[5:] not in {".", ".."}
+                  and path not in paths, f"{dep}: invalid or duplicate mountPath")
+            paths.add(path)
+            check(not any(bucket == b and (prefix.startswith(p) or p.startswith(prefix))
+                          and not (share and dep != owner and prefix == p) for b, p, owner in buckets),
+                  f"{dep}: overlapping S3 prefix")
+            check(not any(bucket == cfg[artifact]["bucket"] and cfg[artifact]["key"].startswith(prefix)
+                          for artifact in ("lambda", "runtime")), f"{dep}: distribution ZIP is within the data prefix")
+            buckets.append((bucket, prefix, dep))
+            if "documentKeyId" in mount:
+                check(matches(mount["documentKeyId"], r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"),
+                      f"{dep}: invalid S3 KMS key ID")
+            if "contextFile" in mount:
+                check(matches(mount["contextFile"], r"[A-Za-z0-9_-]{1,64}\.txt"),
+                      f"{dep}: invalid context filename")
+        check(isinstance(department_kbs, list) and 1 <= len(department_kbs) <= MAX_KNOWLEDGE_BASES
+              and all(matches(kb, r"[a-zA-Z0-9]{10}") for kb in department_kbs)
+              and len(set(department_kbs)) == len(department_kbs)
+              and (share or kbs.isdisjoint(department_kbs)), f"{dep}: expected 1 to {MAX_KNOWLEDGE_BASES} distinct KB IDs")
+        kbs.update(department_kbs)
         generations = item.get("keyGenerations", ["v1"])
         check(isinstance(generations, list) and 1 <= len(generations) <= 2
               and all(matches(g, GENERATION) for g in generations)
@@ -323,23 +352,34 @@ def stack(cfg):
             })
         generation = item.get("signingGeneration", "v1")
         sign_key = att(keys[dep][generation])
-        bucket = arn("s3:::" + item["bucket"])
-        objects = arn("s3:::" + item["bucket"] + "/" + item["prefix"] + "*")
-        prefixes = [item["prefix"], item["prefix"] + "*"]
+        mounts, knowledge_bases = department_sources(item)
+        bucket_prefixes = {}
+        objects = []
+        for mount in mounts:
+            bucket = mount["bucket"]
+            prefix = mount["prefix"]
+            bucket_prefixes.setdefault(bucket, []).extend([prefix, prefix + "*"])
+            objects.append(arn(f"s3:::{bucket}/{prefix}*"))
+        lists = [(arn("s3:::" + bucket), prefixes) for bucket, prefixes in bucket_prefixes.items()]
+        buckets = [bucket for bucket, _ in lists]
         data = [
-            statement("s3:ListBucket", bucket, {"StringLike": {"s3:prefix": prefixes}}),
-            statement("s3:GetObject", objects),
-            {"Effect": "Deny", "Action": "s3:*", "NotResource": [bucket, objects, code_object]},
-            statement("s3:ListBucket", bucket, {"StringNotLike": {"s3:prefix": prefixes}}, "Deny"),
-            {"Effect": "Deny", "NotAction": ["s3:GetObject", "s3:ListBucket"], "Resource": [bucket, objects]},
+            *(statement("s3:ListBucket", bucket, {"StringLike": {"s3:prefix": prefixes}})
+              for bucket, prefixes in lists),
+            statement("s3:GetObject", objects[0] if len(objects) == 1 else objects),
+            {"Effect": "Deny", "Action": "s3:*", "NotResource": [*buckets, *objects, code_object]},
+            *(statement("s3:ListBucket", bucket, {"StringNotLike": {"s3:prefix": prefixes}}, "Deny")
+              for bucket, prefixes in lists),
+            {"Effect": "Deny", "NotAction": ["s3:GetObject", "s3:ListBucket"], "Resource": [*buckets, *objects]},
             statement("s3:GetObjectVersion", code_object, {"StringEquals": {"s3:VersionId": code["version"]}}),
             statement("s3:GetObjectVersion", code_object, {"StringNotEquals": {"s3:VersionId": code["version"]}}, "Deny"),
             {"Effect": "Deny", "NotAction": "s3:GetObjectVersion", "Resource": code_object},
-            statement("bedrock:Retrieve", arn("bedrock:" + account_region + "knowledge-base/" + item["kb"])),
+            *(statement("bedrock:Retrieve", arn("bedrock:" + account_region + "knowledge-base/" + kb))
+              for kb in knowledge_bases),
             statement("bedrock:InvokeModel", arn("bedrock:${AWS::Region}::foundation-model/" + cfg["model"])),
         ]
-        if "documentKeyId" in item:
-            data.append(statement("kms:Decrypt", arn("kms:" + account_region + "key/" + item["documentKeyId"]),
+        document_keys = dict.fromkeys(mount["documentKeyId"] for mount in mounts if "documentKeyId" in mount)
+        for key in document_keys:
+            data.append(statement("kms:Decrypt", arn("kms:" + account_region + "key/" + key),
                                   {"StringEquals": {"kms:ViaService": sub("s3.${AWS::Region}.${AWS::URLSuffix}")}}))
         if "kmsKeyId" in code:
             data.append(statement("kms:Decrypt", arn("kms:" + account_region + "key/" + code["kmsKeyId"]), {
@@ -358,13 +398,21 @@ def stack(cfg):
         active_tools = [INITIAL_TARGET] + [t for t, options in targets.items() if dep in options["departments"]]
         variables = {
             "PROOF_KEY": sign_key, "KEY_GENERATION": generation, "DEPARTMENT": dep,
-            "KB_ID": item["kb"], "MODEL_ID": cfg["model"],
+            "MODEL_ID": cfg["model"],
             "CONVERSATIONS_TABLE": ref("Conversations"),
             "GATEWAY_ID": att("Gateway", "GatewayIdentifier"), "GATEWAY_URL": att("Gateway", "GatewayUrl"),
             "TOOLS": dump([f"{t}___{TOOL_NAME}" for t in active_tools]),
         }
+        if "kb" in item:
+            variables["KB_ID"] = item["kb"]
+        else:
+            variables["KB_IDS"] = dump(knowledge_bases)
+        context_files = [mount["mountPath"] + "/" + mount["contextFile"]
+                         for mount in mounts if "contextFile" in mount]
         if "contextFile" in item:
-            variables["CONTEXT_FILE"] = "/mnt/department/" + item["contextFile"]
+            variables["CONTEXT_FILE"] = context_files[0]
+        elif context_files:
+            variables["CONTEXT_FILES"] = dump(context_files)
         if cost:
             variables.update(BUDGET_TABLE=ref("BudgetLedger"), BUDGET_SETTINGS=dump(cost))
         add(runtime, "AWS::BedrockAgentCore::Runtime", f"{dep} 部署のV2 Runtime", {
@@ -375,8 +423,8 @@ def stack(cfg):
                 "Runtime": "PYTHON_3_12", "EntryPoint": ["runtime_main.py"],
             }},
             "EnvironmentVariables": variables, "FilesystemConfigurations": [{"S3BucketMount": {
-                "Bucket": item["bucket"], "Prefix": item["prefix"], "MountPath": "/mnt/department",
-            }}],
+                "Bucket": mount["bucket"], "Prefix": mount["prefix"], "MountPath": mount["mountPath"],
+            }} for mount in mounts],
             "LifecycleConfiguration": {"IdleRuntimeSessionTimeout": 60, "MaxLifetime": 120},
         }, depends=("RuntimeLogCleanup",))
         scope = {"ArnEquals": {"aws:AgentCoreRuntimeSourceArn": runtime_arn}}
