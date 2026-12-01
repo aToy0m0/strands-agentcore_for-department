@@ -1,0 +1,16 @@
+# 資料一覧
+
+| 資料 | 役割 |
+| --- | --- |
+| [プロジェクト概要](../README.md) | 用途、初期3部署、構成の入口 |
+| [設計書](../DESIGN.md) | HTTP API、認可、CodeZipとデータ境界、ログ、保持、削除 |
+| [資料一覧](README.md) | リポジトリの公開資料への入口 |
+| [デプロイ手順](deployment.md) | 展開・検証・費用の参照先 |
+| [デプロイと運用](operations.md) | ZIPのビルド、AWSの事前確認、配置、疎通、更新、削除 |
+| [リソース一覧](resources.md) | サンプルから生成した管理リソースと既存参照 |
+| [AWS 費用の概算](cost-estimate.md) | 固定費、利用料、配布ZIP保管費の見積もり |
+| [設計レビューの判断](review-decisions.md) | 設計上の判断と実環境での確認項目 |
+| [設定サンプル](../config.example.json) | 架空の配布先・資料を使った3部署の分離例 |
+| [全体構成図](architecture/01-overview.png) | HTTP APIを経由する同期実行と会話履歴 |
+| [部署権限・データ・ツール構成図](architecture/02-data-and-tools.png) | 部署データ、認可、共有Gatewayの関係 |
+| [編集用構成図](architecture/department-agentcore.drawio) | 構成図2ページの編集元 |

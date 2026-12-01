@@ -1,19 +1,19 @@
 # 部署用 AgentCore Runtime のデプロイと運用
 
-Python で CloudFormation テンプレートを生成し、部署共通の Runtime イメージと Lambda ZIP の不変バージョンを指定して、1 スタックに配置します。以下の例はリポジトリルートで実行します。[設計書](../DESIGN.md)に認可とデータ分離、[リソース一覧](resources.md)にサンプル構成の管理対象をまとめています。実環境の作成・更新・削除と疎通は[実環境の検証項目](#実環境の検証項目)と照合してください。
+Python で CloudFormation テンプレートを生成し、部署共通の Runtime CodeZip と Lambda ZIP の不変バージョンを指定して、1 スタックに配置します。以下の例はリポジトリルートで実行します。[設計書](../DESIGN.md)に認可とデータ分離、[リソース一覧](resources.md)にサンプル構成の管理対象をまとめています。実環境の作成・更新・削除と疎通は[実環境の検証項目](#実環境の検証項目)と照合してください。
 
 ## 事前に用意するもの
 
 | 対象 | 確認すること |
 | --- | --- |
-| ローカル | Python 3.12、AWS CLI v2、PowerShell 7。Windows では Docker を WSL 内で実行する |
+| ローカル | Python 3.12、AWS CLI v2、PowerShell 7 |
 | リージョンとモデル | サンプルは `us-east-1` と同一リージョンで呼ぶ `amazon.nova-lite-v1:0`。生成器が許可する組み合わせに限る。AgentCore Runtime V2、S3 マウント、Gateway のヘッダー伝播、対象モデルの利用可否を確認する |
 | 部署資料 | 部署ごとに既存 S3 のバケットと重複しないプレフィックス、別々の Bedrock Knowledge Base（KB）を用意する。対象アカウント・リージョン、資料の分離、KB の状態とデータ同期を所有者と確認する |
 | S3 の SSE-KMS | 該当する部署のみ設定に既存キー ID を指定し、バケットとキーポリシーが Runtime 実行ロールからの読み取りと復号を許すことを所有者と確認する |
-| 配布アセット | 同一アカウント・リージョンの非公開 ECR、同一リージョンのバージョニング有効な非公開 S3 バケット。S3 に Lambda ZIP と CloudFormation テンプレートを格納する場合は配布用プレフィックスを確保する |
+| 配布アセット | 同一アカウント・リージョンでバージョニングを有効にした既存の非公開 S3 バケット。Runtime ZIP と Lambda ZIP は別々のキーに格納する |
 | 操作権限 | 事前・事後調査用の ReadOnly プロファイル、配布・CloudFormation 変更用のプロファイル、システム別キー管理用の権限を用意する |
 
-既存の資料 S3、資料暗号化キー、KB とそのインデックス、配布用 S3 と ECR はスタック外で管理します。ロールが使うプレフィックスにはその部署に開示できる資料を配置してください。モデルのアカウント利用条件も事前準備の範囲です。料金と保管費は[費用見積もり](cost-estimate.md)を参照してください。[Runtime のプラットフォーム](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-how-it-works.html) · [Bedrock のモデル利用](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html)
+既存の資料 S3、資料暗号化キー、KB とそのインデックス、配布用 S3 はスタック外で管理します。ロールが使うプレフィックスにはその部署に開示できる資料を配置してください。モデルのアカウント利用条件も事前準備の範囲です。料金と保管費は[費用見積もり](cost-estimate.md)を参照してください。[Runtime のプラットフォーム](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-how-it-works.html) · [Bedrock のモデル利用](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html)
 
 ## ローカル設定とビルド
 
@@ -24,12 +24,14 @@ Python で CloudFormation テンプレートを生成し、部署共通の Runti
 | `project` | 小文字英数字とハイフンで構成する識別子。Runtime などの名前に使うため、運用開始後は維持する |
 | `region`, `model` | 配置リージョンと生成器が許可するモデル。AWS CLI のリージョンにも `region` を使う |
 | `lambda.bucket`, `lambda.key`, `lambda.version` | 配布用バケット、ZIP のキー、アップロード応答に含まれる `VersionId` |
-| `runtime.repository`, `runtime.digest` | ECR リポジトリ名と単一プラットフォームのイメージの `sha256:…` |
+| `runtime.bucket`, `runtime.key`, `runtime.version` | 同じ配布用バケット、Runtime 専用 ZIP のキー、アップロード応答の `VersionId`。両ZIPのキーは部署資料のマウント範囲外に置く |
 | `departments` | 安定した部署 ID ごとに `label`, `bucket`, 末尾が `/` の `prefix`, `kb` を指定。必要に応じて `documentKeyId` と、マウントした部署プレフィックス直下の UTF-8 テキスト名 `contextFile` を指定する |
+| `environment`, `allowSharedVerificationData` | 既定は `production` と `false`。同一の資料参照を許可するのは、承認済みの独立した検証スタックで `verification` と `true` を指定したときのみ。検証用の資料・KBを使い、通常スタックとは別の `project` を指定する |
+| `existingKeyLedgerName` | 任意。同一アカウント・リージョンで保持したキー台帳の物理名。省略すると新規作成する。設定例では省略している |
 | `mcpTargets` | 管理対象の追加ターゲット。初期構成は空のオブジェクト。追加方法は後述 |
 | `acceptingRequests` | 既定は `true`。計画停止時に `false` を適用すると認証・認可を通過した新規リクエストに `503` を返す |
 
-まずサンプル値のまま生成し、ローカルテストと ZIP の検査を行います。実環境向けの生成は ZIP の VersionId とイメージダイジェストを取得してから再実行します。
+まずサンプル値のまま生成し、ローカルテストと ZIP の検査を行います。実環境向けの生成は 両 ZIP の VersionIdを取得してから再実行します。
 
 ```powershell
 python -m venv .venv
@@ -39,21 +41,13 @@ $py = './.venv/Scripts/python.exe'
 & $py -m unittest discover -s tests
 & $py package_lambda.py
 & $py -m zipfile -t out/lambda.zip
+& $py package_runtime.py
+& $py -m zipfile -t out/runtime.zip
 ```
 
 `out/resources.md` は生成した構成のリソース一覧です。環境を切り替えて生成すると `out/template.yaml` とともに上書きされます。Lambda ZIP は `app/` を同梱し、Python 3.12 Lambda 環境の SDK を使います。`package_lambda.py` は ZIP とその SHA-256 を出力します。[Lambda Python の ZIP 配布](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html)
 
-同じリポジトリをカレントディレクトリにして、WSL 内の Docker で `linux/arm64` のイメージをビルドします。依存の組み立てはホスト側のビルドステージで行い、ARM64 の最終ステージには実行ファイルを配置します。ローカルのタグはリリースごとに変えます。
-
-```powershell
-$buildId = (Get-Date -AsUTC -Format 'yyyyMMddHHmmss') + '-' + (git rev-parse --short HEAD)
-$localImage = "department-runtime:${buildId}"
-wsl docker build --platform linux/arm64 --tag $localImage .
-if ($LASTEXITCODE -ne 0) { throw 'Runtime イメージのビルドに失敗しました。' }
-wsl docker image inspect $localImage --format '{{.Os}}/{{.Architecture}}'
-```
-
-イメージの検査結果が `linux/arm64` であることを確認します。ローカルで起動する場合はホストのループバックにポートを割り当て、`GET /ping` が `200` を返すことを確認します。AWS の権限、V2 セッション、S3 マウント、KB、Gateway 連携はデプロイ後に確認します。[AgentCore Runtime のコンテナ要件](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-service-contract.html)
+Runtime ZIP は、固定版の Linux ARM64 用ホイールと `runtime_main.py` を ZIP のルートに格納します。AgentCore の管理 Python 3.12 で、既存の `GET /ping` と `POST /invocations` を提供します。ローカルでは ZIP を展開し、展開先で `python runtime_main.py` を起動して、`http://127.0.0.1:8080/ping` の応答を確認します。V2 セッション権限、S3 マウント、KB、Gateway は実環境の疎通で確認します。[Python の直接コード配布](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-code-deploy-python.html)
 
 ## AWS の読み取り事前確認
 
@@ -93,8 +87,6 @@ Invoke-DeploymentAws $readProfile @('s3api','get-bucket-location','--bucket',$cf
     '--expected-bucket-owner',$identity.Account)
 Invoke-DeploymentAws $readProfile @('s3api','get-bucket-versioning','--bucket',$cfg.lambda.bucket,
     '--expected-bucket-owner',$identity.Account)
-Invoke-DeploymentAws $readProfile @('ecr','describe-repositories','--registry-id',$identity.Account,
-    '--repository-names',$cfg.runtime.repository)
 foreach ($dept in $cfg.departments.Values) {
     Invoke-DeploymentAws $readProfile @('s3api','get-bucket-location','--bucket',$dept.bucket,
         '--expected-bucket-owner',$identity.Account)
@@ -109,7 +101,7 @@ foreach ($dept in $cfg.departments.Values) {
 }
 ```
 
-認証主体、アカウント、リージョン、配布バケットの `Enabled`、KB の `ACTIVE` を確認します。S3 の `LocationConstraint` が `null` なら `us-east-1` です。モデルはリージョンと利用資格が `AVAILABLE`、認可が `AUTHORIZED` であることを確認します。契約欄が返る場合も確認してください。ここでの確認は現在の主体による管理面の照会です。Runtime ロールでの実アクセスは疎通で確かめます。サンプルの S3・KB・ECR・ZIP 参照は架空です。既存の配布物を使う場合は実際の ZIP VersionId・イメージダイジェストも読み取り確認し、新規配布の場合は承認後に確定します。更新時は `describe-stacks` と `get-template` も取得し、現在のスタックとテンプレートを照合します。[モデル利用可否の CLI](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-foundation-model-availability.html)
+認証主体、アカウント、リージョン、配布バケットの `Enabled`、KB の `ACTIVE` を確認します。S3 の `LocationConstraint` が `null` なら `us-east-1` です。モデルはリージョンと利用資格が `AVAILABLE`、認可が `AUTHORIZED` であることを確認します。契約欄が返る場合も確認してください。ここでの確認は現在の主体による管理面の照会です。Runtime ロールでの実アクセスは疎通で確かめます。サンプルの S3・KB・ZIP 参照は架空です。既存の配布物を使う場合は実際の 両 ZIP の VersionIdも読み取り確認し、新規配布の場合は承認後に確定します。更新時は `describe-stacks` と `get-template` も取得し、現在のスタックとテンプレートを照合します。[モデル利用可否の CLI](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-foundation-model-availability.html)
 
 対象リージョンの CloudFormation Registry から Runtime 定義を取得して lint します。`cfn-lint` 1.57.2 の同梱 Runtime スキーマには `S3BucketMount` がありません。
 
@@ -125,43 +117,35 @@ $schema | Set-Content -Encoding utf8NoBOM out/registry/aws-bedrockagentcore-runt
 & ./.venv/Scripts/cfn-lint.exe -t out/template.yaml -r $region -s out/registry
 ```
 
-リポジトリの [validate-aws.ps1](../validate-aws.ps1) でも Registry の取得と `ValidateTemplate` を実行できます。このスクリプトは認証済みの非対話型 `cdkdep` で読み取り、対象は 51,200 バイト以内の生成テンプレートです。`-Config config.json` を指定すると、既存バケット・Lambda ZIP 版・ECR ダイジェスト・モデル・KB・資料用 KMS キーの照合も行います。
+リポジトリの [validate-aws.ps1](../validate-aws.ps1) でも Registry の取得と `ValidateTemplate` を実行できます。対象は 51,200 バイト以内の生成テンプレートです。実設定の照合では、認証済みの非対話型 ReadOnly プロファイルを `-ReadProfile` に指定します。`-Config config.json` を指定すると、既存バケット・両 ZIP の版・Runtime ZIP の SSE-S3・モデル・KB・資料用 KMS キー・既存キー台帳の照合も行います。
 
 ## アセット発行とスタック作成・更新
 
-書き込みは `put-object` と ECR のイメージ push から始まります。開始前に、対象アカウント、リージョン、配布先、ビルド元、スタックと変更範囲の承認を取ります。CloudFormation の変更セット作成も書き込みです。適用は変更セットの内容をレビューしてから実行します。
+アセットは S3 の `put-object` で発行します。開始前に、対象アカウント、リージョン、配布先、ビルド元、スタックと変更範囲の承認を取ります。CloudFormation の変更セット作成も書き込みです。適用は変更セットの内容をレビューしてから実行します。
 
 ```powershell
 $deploymentIdentity = Invoke-DeploymentAws $writeProfile @('sts','get-caller-identity','--output','json') | ConvertFrom-Json
 if ($deploymentIdentity.Account -ne $identity.Account) { throw 'ReadOnly と配置用のアカウントが一致しません。' }
 $deploymentIdentity | Select-Object Account, Arn
 
-$zipKey = "lambda/$buildId.zip"
-$zipVersion = Invoke-DeploymentAws $writeProfile @('s3api','put-object','--bucket',$cfg.lambda.bucket,
-    '--key',$zipKey,'--body','out/lambda.zip','--query','VersionId','--output','text')
-if (-not $zipVersion -or $zipVersion -in @('None','null')) { throw 'ZIP の VersionId を取得できません。' }
-Invoke-DeploymentAws $readProfile @('s3api','head-object','--bucket',$cfg.lambda.bucket,
-    '--key',$zipKey,'--version-id',$zipVersion)
-
-$registry = "$($identity.Account).dkr.ecr.${region}.amazonaws.com"
-$remoteImage = "$registry/$($cfg.runtime.repository):$buildId"
-$registryToken = Invoke-DeploymentAws $writeProfile @('ecr','get-login-password')
-try {
-    $registryToken | wsl docker login --username AWS --password-stdin $registry
-    if ($LASTEXITCODE -ne 0) { throw 'ECR の Docker 認証に失敗しました。' }
-    wsl docker tag $localImage $remoteImage
-    if ($LASTEXITCODE -ne 0) { throw 'Docker タグの設定に失敗しました。' }
-    wsl docker push $remoteImage
-    if ($LASTEXITCODE -ne 0) { throw 'Runtime イメージの配布に失敗しました。' }
-} finally {
-    Remove-Variable -Name registryToken -ErrorAction SilentlyContinue
+$buildId = (Get-Date -AsUTC -Format 'yyyyMMddHHmmss') + '-' + (git rev-parse --short HEAD)
+foreach ($asset in @('lambda', 'runtime')) {
+    $zipPath = "out/$asset.zip"
+    $key = "$asset/$buildId.zip"
+    $version = Invoke-DeploymentAws $writeProfile @('s3api','put-object','--bucket',$cfg[$asset].bucket,
+        '--key',$key,'--body',$zipPath,'--server-side-encryption','AES256',
+        '--expected-bucket-owner',$identity.Account,'--query','VersionId','--output','text')
+    if (-not $version -or $version -in @('None','null')) { throw "$asset ZIP の VersionId を取得できません。" }
+    Invoke-DeploymentAws $readProfile @('s3api','head-object','--bucket',$cfg[$asset].bucket,
+        '--key',$key,'--version-id',$version,'--expected-bucket-owner',$identity.Account,
+        '--query','{VersionId:VersionId,Length:ContentLength,Encryption:ServerSideEncryption}')
+    $cfg[$asset].key = $key
+    $cfg[$asset].version = $version
 }
-$imageDigest = Invoke-DeploymentAws $readProfile @('ecr','describe-images','--repository-name',$cfg.runtime.repository,
-    '--image-ids',"imageTag=$buildId",'--query','imageDetails[0].imageDigest','--output','text')
-if ($imageDigest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'ECR イメージのダイジェストを取得できません。' }
+$cfg | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8NoBOM config.json
 ```
 
-`config.json` の `lambda.key` と `lambda.version` に `$zipKey` と `$zipVersion`、`runtime.digest` に `$imageDigest` を設定し、ローカルで再生成します。初回は `acceptingRequests: false` で配置し、基盤の状態を確認して疎通に移る段階で `true` に更新できます。既存アセットを再利用する場合は、`head-object --version-id` と `describe-images --image-ids imageDigest=…` で参照先を ReadOnly で確認して発行操作を省きます。
+Runtime ZIP は SSE-S3 で保存します。CloudFormation が使用するデプロイ主体は、指定オブジェクトと版の読み取り権限を事前に持つ必要があります。デプロイ主体には、AWS が直接コード配布で要求するオブジェクト読み取りも対象キーに絞って付与します。Runtime ロールの配布物権限は、対象の Runtime ZIP と `s3:VersionId` で絞ります。既存配布物を再利用する場合は両 ZIP を `head-object --version-id` で確認して発行を省きます。初回は `acceptingRequests: false` で配置し、基盤の状態を確認して疎通に移る段階で `true` に更新できます。[直接コード配布の権限](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-code-deploy-common-issues.html)
 
 ```powershell
 & $py generate.py --config config.json --inventory
@@ -198,7 +182,7 @@ $waiter = if ($changeType -eq 'CREATE') { 'stack-create-complete' } else { 'stac
 Invoke-DeploymentAws $readProfile @('cloudformation','wait',$waiter,'--stack-name',$stack)
 ```
 
-更新コマンドがエラーになった場合も、先に `describe-change-set`、`describe-stacks`、`describe-stack-events` で変更の受理状況を確認してから再実行を判断します。意図しない変更を戻すときは、前の設定、ZIP VersionId、ECR ダイジェストからテンプレートを再生成し、更新用変更セットをレビューします。
+更新コマンドがエラーになった場合も、先に `describe-change-set`、`describe-stacks`、`describe-stack-events` で変更の受理状況を確認してから再実行を判断します。意図しない変更を戻すときは、前の設定と両 ZIP の VersionId からテンプレートを再生成し、更新用変更セットをレビューします。
 
 ### CDK で同じテンプレートを扱う場合
 
@@ -218,6 +202,9 @@ $resources | Select-Object LogicalResourceId, PhysicalResourceId, ResourceType, 
 foreach ($table in $resources | Where-Object ResourceType -eq 'AWS::DynamoDB::Table') {
     Invoke-DeploymentAws $readProfile @('dynamodb','describe-time-to-live','--table-name',$table.PhysicalResourceId)
 }
+if ($cfg.existingKeyLedgerName) {
+    Invoke-DeploymentAws $readProfile @('dynamodb','describe-time-to-live','--table-name',$cfg.existingKeyLedgerName)
+}
 foreach ($log in $resources | Where-Object ResourceType -eq 'AWS::Logs::LogGroup') {
     Invoke-DeploymentAws $readProfile @('logs','describe-log-groups','--log-group-name-prefix',
         $log.PhysicalResourceId,'--query','logGroups[].[logGroupName,retentionInDays]')
@@ -226,7 +213,7 @@ foreach ($runtime in $resources | Where-Object ResourceType -eq 'AWS::BedrockAge
     # Runtime の ARN と ID のどちらが返った場合も CLI の ID に揃える。
     $runtimeId = ($runtime.PhysicalResourceId -split '/')[-1]
     Invoke-DeploymentAws $readProfile @('bedrock-agentcore-control','get-agent-runtime',
-        '--agent-runtime-id',$runtimeId,'--query','{Status:status,Platform:platformVersion,Lifecycle:lifecycleConfiguration}')
+        '--agent-runtime-id',$runtimeId,'--query','{Status:status,Platform:platformVersion,Code:agentRuntimeArtifact.codeConfiguration,Lifecycle:lifecycleConfiguration}')
     Invoke-DeploymentAws $readProfile @('bedrock-agentcore-control','get-agent-runtime-endpoint',
         '--agent-runtime-id',$runtimeId,'--endpoint-name','DEFAULT','--query','{Status:status,Version:liveVersion}')
     Invoke-DeploymentAws $readProfile @('logs','describe-log-groups',
@@ -247,7 +234,7 @@ Invoke-DeploymentAws $readProfile @('bedrock-agentcore-control','list-gateway-ta
 
 ### システム別キーの管理
 
-スタックはキー台帳 `KeyLedger` を作ります。システム別キーの発行、許可部署、期限、失効、配布はキー管理者が担当します。キー管理経路から業務システムのシークレット保管先へ渡し、キーをソース、設定例、CLI 引数、ログに入れないでください。ツール署名用の部署別 KMS 鍵はスタックが管理します。
+既定ではスタックがキー台帳 `KeyLedger` を作ります。`existingKeyLedgerName` を指定した場合は既存台帳を参照します。システム別キーの発行、許可部署、期限、失効、配布はキー管理者が担当します。キー管理経路から業務システムのシークレット保管先へ渡し、キーをソース、設定例、CLI 引数、ログに入れないでください。ツール署名用の部署別 KMS 鍵はスタックが管理します。
 
 キーは `kid.secret` です。`kid` は暗号学的乱数 16 バイト、`secret` は暗号学的乱数 32 バイトをパディングなしの Base64url にしたものです。管理側が登録するキー行の契約は次のとおりです。台帳にはシークレット本文を保存せず、キー管理権限は `KEY#` の行に限定します。[認証実装](../app/handlers.py)
 
@@ -308,11 +295,18 @@ API Gateway のアクセスログ、呼び出し Lambda、対象 Runtime の順�
 - 資料・KB・ツールの許可境界を変更する場合は、`acceptingRequests: false` を適用し、進行中の処理と旧 Runtime セッションの終了を確認してから変更します。下流の状態と想定した許可を確認した後に受付を再開します。
 - HMAC 鍵を切り替える場合は、新世代を `keyGenerations` に加えて検証側に行き渡らせてから、別の更新で `signingGeneration` を新世代に変更します。旧 Runtime セッションが終了し、旧署名が期限を過ぎてから旧世代を外します。旧鍵の削除待機期間は 7 日です。
 - 更新前に `out/resources.md` と変更セットで、Runtime とエンドポイント、ポリシー、鍵、会話テーブル、キー台帳、ログの置換や削除を確認します。配布物の旧バージョンは、切り戻しで参照する期間中は保持します。
-- 会話テーブルの置換は旧履歴の消失を伴います。保持したキー台帳を再利用する場合は、スタックへのインポートや行の移行を計画します。
+- 会話テーブルの置換は旧履歴の消失を伴います。保持したキー台帳は再デプロイ時に指定できます。
+
+## 保持したキー台帳の再利用
+
+1. 初回は `existingKeyLedgerName` を省略して作成する。ReadOnlyで `KeyLedgerName` 出力の物理名を記録する。
+2. 初回スタックを削除した後、台帳が `ACTIVE` で残っていることを確認する。
+3. 再デプロイの設定に `"existingKeyLedgerName": "example-retained-keys"` の形式で記録した名前を設定する。`example-retained-keys` は架空の名前。`validate-aws.ps1 -Config config.json -ReadProfile readonly -Region <region>` で、同一アカウント・リージョンのARN、`ACTIVE`、文字列の `pk` だけを使うHASHキー、KMS暗号化の `ENABLED`、`deleteAfter` TTLの `ENABLED` を照合する。所有者と既存のキー行の契約、KMSキーポリシーやテーブルのリソースポリシーも確認する。[DynamoDBの暗号化](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.tutorial.html) [TTLの読み取り](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TimeToLiveDescription.html)
+4. `KeyLedger` の作成が変更セットに含まれず、認証・nonce用IAMが指定テーブルを参照していることをレビューする。再デプロイ後の `KeyLedgerName` は同じ名前になる。再デプロイしたスタックの削除後にも元の台帳が `ACTIVE` で残ることを確認する。
 
 ## 検証環境の削除
 
-1. ReadOnly でデプロイ後の確認を完了し、今回作成したスタックの完全な ARN、アカウント、リージョン、CloudFormation のリソース一覧、`KeyLedgerName` 出力を記録します。利用元を停止し、会話・ログの消失と終了保護の状態を所有者と確認します。削除前にテンプレートを取得し、`KeyLedger` に `DeletionPolicy: Retain` があり、他の管理対象には保持指定がないことを確認します。
+1. ReadOnly でデプロイ後の確認を完了し、今回作成したスタックの完全な ARN、アカウント、リージョン、CloudFormation のリソース一覧、`KeyLedgerName` 出力を記録します。利用元を停止し、会話・ログの消失と終了保護の状態を所有者と確認します。削除前にテンプレートを取得します。スタックで作成した台帳は `KeyLedger` の `DeletionPolicy: Retain` を、既存台帳を参照する場合は `KeyLedger` が管理対象に含まれないことを確認します。
 2. 削除の承認後、対象スタック ARN を指定して削除し、ReadOnly で完了を待ちます。
 
    ```powershell
@@ -321,8 +315,10 @@ API Gateway のアクセスログ、呼び出し Lambda、対象 Runtime の順�
    if ($target.StackId -cne $stackId -or $target.StackStatus -notin @('CREATE_COMPLETE','UPDATE_COMPLETE')) {
        throw '削除するスタックの ARN と状態を確認してください。'
    }
-   $ledgerName = ($deployed.Outputs | Where-Object OutputKey -eq 'KeyLedgerName').OutputValue
-   if (-not $ledgerName -or $ledgerName -ne ($resources | Where-Object LogicalResourceId -eq 'KeyLedger').PhysicalResourceId) {
+   $ledgerName = ($target.Outputs | Where-Object OutputKey -eq 'KeyLedgerName').OutputValue
+   $managedLedger = $resources | Where-Object LogicalResourceId -eq 'KeyLedger'
+   $expectedLedger = if ($managedLedger) { $managedLedger.PhysicalResourceId } else { $cfg.existingKeyLedgerName }
+   if (-not $ledgerName -or $ledgerName -cne $expectedLedger) {
        throw 'キー台帳の物理名が確認できません。'
    }
    Invoke-DeploymentAws $writeProfile @('cloudformation','delete-stack','--stack-name',$stackId)
@@ -335,17 +331,17 @@ API Gateway のアクセスログ、呼び出し Lambda、対象 Runtime の順�
        '--query','Table.[TableName,TableStatus]')
    ```
 
-3. ReadOnly でスタックが `DELETE_COMPLETE`、`KeyLedger` が `DELETE_SKIPPED` かつテーブルが `ACTIVE` であること、他の管理対象が削除済みであることを確認します。削除前に控えた ID で Runtime、Gateway、会話テーブルを照会し、存在しないことを確認します。Runtime の既定ログはカスタムリソースがスタックの所有タグを照合して削除します。CloudWatch Logs の `describe-log-groups --log-group-name-prefix` で記録したグループが消えたことを確認します。KMS 鍵はサービスの待機期間中は `PendingDeletion` です。失敗時はスタックイベントを取得し、残存理由を確認します。
+3. ReadOnly でスタックが `DELETE_COMPLETE`、キー台帳が `ACTIVE` であること、他の管理対象が削除済みであることを確認します。スタックで作成した `KeyLedger` は `DELETE_SKIPPED`、既存参照の台帳はスタックリソース一覧に現れません。削除前に控えた ID で Runtime、Gateway、会話テーブルを照会し、存在しないことを確認します。Runtime の既定ログはカスタムリソースがスタックの所有タグを照合して削除します。CloudWatch Logs の `describe-log-groups --log-group-name-prefix` で記録したグループが消えたことを確認します。KMS 鍵はサービスの待機期間中は `PendingDeletion` です。失敗時はスタックイベントを取得し、残存理由を確認します。
 4. 保持した台帳はスタックから独立します。キー台帳の所有者が再利用・監査・保管義務とデータ廃棄可否を判断し、別途手動で DynamoDB の対象テーブルを削除します。削除後に ReadOnly で `describe-table` が `ResourceNotFoundException` になることを確認します。
-5. 既存の資料 S3、KB とインデックス、資料暗号化キーは各所有者が管理を続けます。配布 S3 の ZIP オブジェクトバージョン、テンプレート、ECR イメージもスタック外に残ります。配布物の所有者が他環境からの参照と保管要件を確認し、必要に応じて個別に整理します。
+5. 既存の資料 S3、KB とインデックス、資料暗号化キーは各所有者が管理を続けます。配布 S3 の各 ZIP オブジェクトバージョンとテンプレートもスタック外に残ります。配布物の所有者が他環境からの参照と保管要件を確認し、必要に応じて個別に整理します。
 
 項目が残った場合はスタックイベントと対象サービスの状態で、削除処理中、保持、削除失敗を判別します。[CloudFormation の削除ポリシー](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html) · [KMS 鍵の削除待機期間](https://docs.aws.amazon.com/kms/latest/developerguide/deleting-keys.html)
 
 ## 実環境の検証項目
 
-ローカルではサンプル設定からの YAML 生成、単体テスト、Lambda ZIP の作成を確認済みです。実設定によるスタックの作成・更新・削除と API 疎通は未検証です。対象環境で ReadOnly の確認を完了し、承認後に合成データを使って次を確認します。
+ローカルではサンプル設定からの YAML 生成、単体テスト、Runtime ZIP と Lambda ZIP の作成を確認済みです。実設定によるスタックの作成・更新・削除と API 疎通は未検証です。対象環境で ReadOnly の確認を完了し、承認後に合成データを使って次を確認します。
 
-- Runtime V2 の初回起動と S3 マウント、許可範囲の一覧・読み取り、別部署と書き込み先への拒否。マウントが失敗した場合は AWS が要求した権限を特定し、部署プレフィックスの分離に与える影響を確認します。
+- Runtime の `get-agent-runtime` で `codeConfiguration` の Python 3.12、専用キー、VersionId を照合する。Runtime V2 の初回起動、S3 マウント、許可範囲の一覧・読み取り、別部署と書き込み先への拒否を確認する。承認済みの共用検証では両方のロールに共有データが許可されるため、別部署データの拒否は参照を分けた構成で確認する。
 - 許可 KB の `Retrieve`、他部署 KB と `RetrieveAndGenerate` の拒否、同一リージョンの非ストリーム推論、HTTP API の統合タイムアウト内の応答。
 - 呼び出し Lambda の正常起動と、許可されていない主体からの直接起動拒否。Runtime ARN、会話パーティション、セッション ID の IAM 制約。
 - Gateway のツール完全修飾名、Lambda client context の証明ヘッダー、正しい MAC、不正な MAC、nonce 再使用の結果。追加 MCP ターゲットでは IAM 認可、ツール一覧同期と、業務呼び出し時の証明伝播。

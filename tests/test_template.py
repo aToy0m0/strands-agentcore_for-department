@@ -50,6 +50,28 @@ class TemplateTests(unittest.TestCase):
                 self.assertIn("RuntimeLogCleanup", resource["DependsOn"])
         self.assertEqual(self.base["RuntimeLogCleanup"]["Properties"]["Mode"], "cleanup")
 
+    def test_external_key_ledger_is_unmanaged_and_keeps_prefix_boundaries(self):
+        cfg = copy.deepcopy(self.config)
+        cfg["existingKeyLedgerName"] = "example-retained-keys"
+        cfg["mcpTargets"] = {"sales-info": {"departments": ["sales"]}}
+        stack = generate.stack(cfg)
+        resources = stack["Resources"]
+        self.assertNotIn("KeyLedger", resources)
+        self.assertEqual(stack["Outputs"]["KeyLedgerName"], {"Value": "example-retained-keys"})
+        self.assertFalse(any(res.get("DeletionPolicy") == "Retain" for res in resources.values()))
+        arn = generate.arn("dynamodb:${AWS::Region}:${AWS::AccountId}:table/example-retained-keys")
+        for name, action, prefix in (("Authorizer", "dynamodb:GetItem", "KEY#*"),
+                                     ("Tool", "dynamodb:PutItem", "NONCE#*"),
+                                     ("McpSalesInfo", "dynamodb:PutItem", "NONCE#*")):
+            env = resources[name]["Properties"]["Environment"]["Variables"]
+            self.assertEqual(env["KEY_TABLE"], "example-retained-keys")
+            statements = resources[name + "Role"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+            self.assertEqual([s for s in statements if s.get("Resource") == arn],
+                             [generate.statement(action, arn, generate.leading(prefix))])
+        self.assertEqual(resources["Conversations"]["DeletionPolicy"], "Delete")
+        with self.assertRaisesRegex(ValueError, "invalid existingKeyLedgerName"):
+            generate.stack({**cfg, "existingKeyLedgerName": "arn:aws:dynamodb:example"})
+
     def test_department_then_managed_mcp_without_removing_existing_resources(self):
         added = copy.deepcopy(self.config)
         added["departments"]["legal"] = {
@@ -76,6 +98,13 @@ class TemplateTests(unittest.TestCase):
             base = "Department" + generate.logical(dep)
             runtime = self.base[base + "Runtime"]["Properties"]
             self.assertEqual(runtime["PlatformVersion"], "V2")
+            self.assertEqual(runtime["ProtocolConfiguration"], "HTTP")
+            self.assertEqual(runtime["AgentRuntimeArtifact"], {"CodeConfiguration": {
+                "Code": {"S3": {"Bucket": self.config["runtime"]["bucket"],
+                                 "Prefix": self.config["runtime"]["key"],
+                                 "VersionId": self.config["runtime"]["version"]}},
+                "Runtime": "PYTHON_3_12", "EntryPoint": ["runtime_main.py"],
+            }})
             self.assertEqual(runtime["FilesystemConfigurations"][0]["S3BucketMount"]["Prefix"], dep + "/")
             resource_arn = {"Fn::GetAtt": [base + "Runtime", "AgentRuntimeArn"]}
             statements = self.base[base + "SessionPolicy"]["Properties"]["PolicyDocument"]["Statement"]
@@ -94,9 +123,20 @@ class TemplateTests(unittest.TestCase):
             denied_lists = [s["Condition"]["StringNotLike"]["s3:prefix"] for s in data
                             if s.get("Action") == "s3:ListBucket" and s["Effect"] == "Deny"]
             self.assertEqual(denied_lists, [[dep + "/", dep + "/*"]])
-            self.assertTrue(any(s.get("NotResource") and s.get("Action") == "s3:*" for s in data))
+            zip_resource = generate.arn("s3:::" + self.config["runtime"]["bucket"] + "/" + self.config["runtime"]["key"])
+            deny_outside = next(s["NotResource"] for s in data if s.get("Action") == "s3:*")
+            self.assertEqual(len(deny_outside), 3)
+            self.assertIn(zip_resource, deny_outside)
+            self.assertNotIn("lambda/example.zip", json.dumps(data))
+            version = self.config["runtime"]["version"]
+            self.assertIn(generate.statement("s3:GetObjectVersion", zip_resource,
+                                             {"StringEquals": {"s3:VersionId": version}}), data)
+            self.assertIn(generate.statement("s3:GetObjectVersion", zip_resource,
+                                             {"StringNotEquals": {"s3:VersionId": version}}, "Deny"), data)
+            self.assertIn({"Effect": "Deny", "NotAction": "s3:GetObjectVersion", "Resource": zip_resource}, data)
             self.assertTrue(any(s.get("NotAction") == ["s3:GetObject", "s3:ListBucket"] for s in data))
             self.assertNotIn("RetrieveAndGenerate", json.dumps(data))
+            self.assertNotIn("ecr:", json.dumps(data))
         auth = self.base["AuthorizerRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
         tool = self.base["ToolRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
         self.assertEqual(auth[1]["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], ["KEY#*"])
@@ -115,3 +155,35 @@ class TemplateTests(unittest.TestCase):
         invalid["mcpTargets"] = {"additional": {"departments": ["unknown"]}}
         with self.assertRaisesRegex(ValueError, "allowlist"):
             generate.stack(invalid)
+
+    def test_shared_data_requires_named_verification_and_explicit_opt_in(self):
+        cfg = copy.deepcopy(self.config)
+        original = cfg["departments"]["sales"]
+        for dep in cfg["departments"].values():
+            dep.update(bucket=original["bucket"], prefix=original["prefix"], kb=original["kb"])
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            generate.stack(cfg)
+        cfg["environment"] = "verification"
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            generate.stack(cfg)
+        cfg["allowSharedVerificationData"] = True
+        self.assertEqual(set(generate.stack(cfg)["Resources"]), set(self.base))
+        cfg["departments"]["systems"]["prefix"] += "child/"
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            generate.stack(cfg)
+        cfg["environment"] = "production"
+        with self.assertRaisesRegex(ValueError, "requires environment=verification"):
+            generate.stack(cfg)
+
+    def test_zip_parameters_must_be_distinct_versioned_and_outside_mount(self):
+        for reason, settings in (("versioned", {"version": "null"}),
+                ("keys must differ", {"key": self.config["lambda"]["key"]}),
+                ("same distribution bucket", {"bucket": "another-example-bucket"})):
+            cfg = copy.deepcopy(self.config)
+            cfg["runtime"].update(settings)
+            with self.assertRaisesRegex(ValueError, reason):
+                generate.stack(cfg)
+        cfg = copy.deepcopy(self.config)
+        cfg["departments"]["sales"].update(bucket=cfg["runtime"]["bucket"], prefix="runtime/")
+        with self.assertRaisesRegex(ValueError, "ZIP is within"):
+            generate.stack(cfg)

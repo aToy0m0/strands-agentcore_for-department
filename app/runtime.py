@@ -235,6 +235,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, run(payload))
 
 
-if __name__ == "__main__":
+def main():
     logging.basicConfig(level=logging.INFO)
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,8 +1,0 @@
-**
-!Dockerfile
-!app/
-!app/__init__.py
-!app/contracts.py
-!app/proof.py
-!app/runtime.py
-!app/history.py

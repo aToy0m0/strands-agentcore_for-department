@@ -32,11 +32,13 @@ GenUの実装は、認証済みの主体と会話の紐付け、DynamoDBでの�
 
 ## 部署のS3とKB
 
-V2 microVM ARM64で、CFnの PlatformVersion と FilesystemConfigurations[].S3BucketMount に既存一般用途バケット、固定プレフィックス、/mnt/department を渡す。複数部署が同一バケットを参照する場合はプレフィックスの重複を生成時に拒否する。AWS API側の対応項目は platformVersion と filesystemConfigurations[].s3BucketMount。
+V2 microVM ARM64で、CFnの PlatformVersion と FilesystemConfigurations[].S3BucketMount に既存一般用途バケット、固定プレフィックス、/mnt/department を渡す。複数部署が同一バケットを参照する通常構成ではプレフィックスの重複を生成時に拒否する。AWS API側の対応項目は platformVersion と filesystemConfigurations[].s3BucketMount。
 
-IAMは対象プレフィックスの ListBucket と配下の GetObject を許可し、別バケット・別プレフィックス・書き込みを明示拒否する。SSE-KMS時は設定した既存鍵のDecryptをリージョン内のS3経由に限定する。ListBucketのprefix条件はHeadBucketにも影響し得るため、配備前にコールドマウントを実行して確認する。マウントの読み取りは任意の固定 contextFile を設定した場合にRuntimeが利用する。
+IAMは対象プレフィックスの ListBucket と配下の GetObject を許可し、別バケット・別プレフィックス・書き込みを明示拒否する。SSE-KMS時は設定した既存鍵のDecryptをリージョン内のS3経由に限定する。ListBucketのprefix条件はHeadBucketにも影響し得るため、実環境の疎通時にコールドマウントを確認する。マウントの読み取りは任意の固定 contextFile を設定した場合にRuntimeが利用する。
 
 既存Customer-managed KBは同じリージョン・アカウントの部署固有IDを参照し、Retrieveを対応ARNに限定する。RetrieveAndGenerateはKB単位のリソース制約を指定できない。初期の推論は同一リージョンのAmazon Nova Liteを非ストリームのConverseで呼ぶ。KBの取り込み内容は所有者が確認する。[CFn Runtime](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrockagentcore-runtime.html) [Runtimeファイルシステム](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html) [Bedrock IAM認可表](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html) [Nova Lite提供リージョン](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)
+
+通常構成は重複する固定プレフィックスとKB IDを拒否する。承認された合成データの検証に限り、`environment: verification` と `allowSharedVerificationData: true` の両方を指定すると、部署間で同一の固定プレフィックスとKBを参照できる。親子プレフィックスの重なりは引き続き拒否する。Runtime・ロール・署名鍵・会話の分離は維持する。
 
 ## 共有Gatewayのツール認可
 
@@ -50,6 +52,8 @@ IAMは対象プレフィックスの ListBucket と配下の GetObject を許可
 
 初期のLambdaは4個。認証、同期起動、初期ツール、既定Runtimeログ保持設定を個別ロールで動かす。DynamoDBはキー台帳と会話用を各1つ、AgentCore Gatewayと初期ターゲットは各1つ。API、Gateway、機密データテーブルを分けて権限を管理する。全管理対象と既存参照は [リソース一覧](docs/resources.md) を参照。
 
-CFn YAMLは設定を1つ読み、部署ID・ターゲットIDから安定したLogical IDを生成する。Lambda ZIPはS3 ObjectVersion、Runtimeは同一アカウント・リージョンのECRイメージダイジェストを固定する。既存の共通ハンズオンアセットは不要。既存S3・KB・アセットリポジトリはスタック外。スタック削除と置換で保持するのはキー台帳だけで、会話テーブルと新規ログは削除する。RuntimeログにはスタックARNを所有タグとして付け、共通のログLambdaを使う後処理が全Runtimeの削除後に所有タグの一致したグループだけを削除する。CloudFormationが管理する他リソースとKMS鍵も削除対象で、KMS鍵は削除待機期間に入る。運用と削除後の確認は [展開手順](docs/operations.md) を参照。
+CFn YAMLは設定を1つ読み、部署ID・ターゲットIDから安定したLogical IDを生成する。RuntimeはPython 3.12のCodeZipを、Lambdaは別のZIPを使用する。同一アカウント・リージョンの既存配布用S3で、別々のオブジェクトキーとVersionIdを固定する。Runtimeロールは部署資料のListBucket／GetObjectに加え、Runtime ZIPの正確なキーと版に限ってGetObjectVersionを許可する。版なし、他バージョン、Lambda ZIP、他オブジェクト、書き込みは許可しない。Runtime ZIPはSSE-S3で発行する。[CodeConfiguration](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-bedrockagentcore-runtime-codeconfiguration.html) [S3のバージョン制約](https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html)
+
+既存S3・KBと配布用S3はスタック外。スタックで作成したキー台帳には削除・置換時の Retain を指定する。再デプロイでは `existingKeyLedgerName` に残したテーブル名を指定でき、同一アカウント・リージョンの外部参照として扱う。Authorizer の `KEY#` GetItem とターゲットの `NONCE#` PutItem はそのテーブルARNに限定し、`KeyLedgerName` 出力で参照先を確認できる。会話テーブルと新規ログは削除する。RuntimeログにはスタックARNを所有タグとして付け、共通のログLambdaを使う後処理が全Runtimeの削除後に所有タグの一致したグループだけを削除する。CloudFormationが管理する他リソースとKMS鍵も削除対象で、KMS鍵は削除待機期間に入る。運用と削除後の確認は [展開手順](docs/operations.md) を参照。
 
 費用は、HTTP要求とLambdaの実行、AgentCore RuntimeのCPUとメモリ、Gatewayツール操作、Bedrock推論とKB検索、S3リクエスト、DynamoDB読み書き・設定した保存量、KMS鍵とAPI、CloudWatch Logsの取込・保管で見積もる。会話の継続時は強整合での読み出しとアトミックな2項目の書き込み、ツール1操作につきKMS生成と検証、nonce書き込みが加わる。[AgentCore料金](https://aws.amazon.com/bedrock/agentcore/pricing/) [KMS料金](https://aws.amazon.com/kms/pricing/) [DynamoDB料金](https://aws.amazon.com/dynamodb/pricing/)

@@ -7,9 +7,9 @@
 サンプルの 3 部署は、それぞれ 1 個の顧客管理 HMAC KMS 鍵を持ちます。**KMS 固定費は 3 個 × 1 USD = 3 USD／月**です。鍵の固定費は時間按分されます。新旧世代が併存する期間は追加の鍵 1 個ごとに月額 1 USD 相当が加わります。3 部署で 2 世代が丸 1 か月併存すると 6 USD です。削除予約中は鍵の月額が発生せず、予約を取り消すと待機期間分も請求されます。[KMS 料金](https://aws.amazon.com/kms/pricing/)
 
 - 配備済みの Runtime V2 は従量課金の microVM を使用します。課金対象セッションが存在しない月は Runtime の CPU・メモリ利用料は 0 USD です。呼び出しが終わってもセッションが終了するまではアイドル時のメモリなどが課金されることがあります。テンプレートはアイドル 60 秒、最大存続 120 秒です。DynamoDB の会話履歴は別のライフサイクルを持ちます。[AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/) · [Runtime のセッション](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-how-it-works.html)
-- 過去の会話・キー台帳とその PITR、CloudWatch Logs の残存ログ、ECR のイメージ、配布 S3 の現行・旧オブジェクトバージョンは容量に応じて費用が残ります。部署資料 S3 と KB の保存費も利用状況に応じて継続します。新規配備月にはアセット発行、初期化 Lambda、ログなどの処理も発生します。[DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/) · [CloudWatch 料金](https://aws.amazon.com/cloudwatch/pricing/) · [ECR 料金](https://aws.amazon.com/ecr/pricing/) · [S3 料金](https://aws.amazon.com/s3/pricing/)
+- 過去の会話・キー台帳とその PITR、CloudWatch Logs の残存ログ、配布 S3 の Runtime・Lambda ZIP の現行・旧オブジェクトバージョンは容量に応じて費用が残ります。部署資料 S3 と KB の保存費も利用状況に応じて継続します。新規配備月にはアセット発行、初期化 Lambda、ログなどの処理も発生します。[DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/) · [CloudWatch 料金](https://aws.amazon.com/cloudwatch/pricing/) · [S3 料金](https://aws.amazon.com/s3/pricing/)
 
-呼び出しゼロ、セッションなし、追加のインデックス課金なし、月平均 ECR 1 GB と配布用 S3 Standard 0.10 GB の例では、**3 + 1 × 0.10 + 0.10 × 0.023 = 約 3.10 USD／月**です。残存ログ・DynamoDB・既存の資料 S3 と KB は利用量に応じて加算します。[ECR 料金](https://aws.amazon.com/ecr/pricing/) · [S3 Standard の料金例](https://docs.aws.amazon.com/solutions/latest/prebid-server-deployment-on-aws/cost1.html)
+呼び出しゼロ、セッションなし、追加のインデックス課金なし、両 ZIP の版を含む配布用 S3 Standard の月平均 0.10 GB の例では、**3 + 0.10 × 0.023 = 約 3.00 USD／月**です。残存ログ・DynamoDB・既存の資料 S3 と KB は利用量に応じて加算します。[S3 Standard の料金例](https://docs.aws.amazon.com/solutions/latest/prebid-server-deployment-on-aws/cost1.html)
 
 ## 月 10,000 回の利用例
 
@@ -27,8 +27,8 @@
 | DynamoDB の読み書き | 強整合 26,000 読み取り単位 × 0.125 USD ÷ 100 万 + 50,000 書き込み単位 × 0.625 USD ÷ 100 万。認証 1 読み取り／回、継続時の履歴メタデータと Query 各 1 単位、ツール nonce 1 書き込みと履歴の 2 項目のトランザクション（各 2 単位）を仮定。[DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/) | 0.035 |
 | DynamoDB の保存と PITR | 全テーブル平均 0.05 GB × 0.25 USD／GB 月 + PITR を有効化したキー台帳の平均 0.001 GB × 0.20 USD／GB 月。[DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/) · [PITR の単価](https://aws.amazon.com/blogs/database/run-duckdb-analytics-on-your-amazon-dynamodb-data-with-zero-etl/) | 0.013 |
 | CloudWatch Logs | 0.50 GB 取り込み × 0.50 USD／GB + 0.50 GB 月の圧縮保管 × 0.03 USD／GB 月。クエリ費は別途。[CloudWatch 料金](https://aws.amazon.com/cloudwatch/pricing/) | 0.265 |
-| ECR と配布用 S3 | 1 GB 月 × 0.10 USD + 0.10 GB 月 × 0.023 USD。S3 の操作・配信費は別途。[ECR 料金](https://aws.amazon.com/ecr/pricing/) · [S3 Standard の料金例](https://docs.aws.amazon.com/solutions/latest/prebid-server-deployment-on-aws/cost1.html) | 0.102 |
-| **小計** | **KB、資料 S3、転送など下記の条件別費用を加える前** | **約 10.12** |
+| 配布用 S3 | Runtime・Lambda ZIP の版を合わせて 0.10 GB 月 × 0.023 USD。S3 の操作・配信費は別途。[S3 Standard の料金例](https://docs.aws.amazon.com/solutions/latest/prebid-server-deployment-on-aws/cost1.html) | 0.002 |
+| **小計** | **KB、資料 S3、転送など下記の条件別費用を加える前** | **約 10.02** |
 
 読み書きの単位は実際のサイズに合わせます。たとえば 1 KB を超える会話ターンは DynamoDB の書き込み単位が増え、Query が読む範囲が広いと読み取り単位も増えます。セッションを再利用する場合、実測した session 全体の vCPU 秒・GB 秒を使い、毎回 60 秒のアイドルを重複計上しないようにします。無効なリクエストでも API Gateway や認証 Lambda など入口の処理費が生じ得ます。[DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/) · [AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/)
 
