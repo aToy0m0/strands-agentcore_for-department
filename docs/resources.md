@@ -58,4 +58,13 @@
 `existingKeyLedgerName` を指定した構成ではキー台帳を既存参照に切り替える。
 CloudFormationの `KeyLedger` は生成されず、`KeyLedgerName` 出力は参照先の名前になる。
 
-`costControl` を指定すると、推論費用の月次集計と利用イベントを保存するDynamoDBテーブル `BudgetLedger` を追加します。スタック削除時にテーブルも削除します。 [費用上限の運用](operations.md#推論費用の月次上限)
+## コスト制御を有効にした場合
+
+追加で作成するAWSリソースはDynamoDBテーブル `BudgetLedger` の1つです。既存の部署RuntimeのIAMポリシーに台帳アクセスを追加し、CloudFormation出力 `BudgetLedgerName` で台帳名を確認できます。
+
+| 初期3部署・追加MCPなし | コスト制御なし | コスト制御あり |
+| --- | ---: | ---: |
+| システムキー台帳をスタックで作成 | 45 | 46 |
+| 既存のシステムキー台帳を参照 | 44 | 45 |
+
+`BudgetLedger` は月次の推論費用と利用イベントを保存します。イベントは180日で期限切れとなり、月次累計は台帳が存続する間保持します。スタックの削除・台帳の置換時には旧テーブルを削除します。 [費用上限の運用](operations.md#推論費用の月次上限)
