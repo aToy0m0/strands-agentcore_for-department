@@ -96,6 +96,8 @@ sequenceDiagram
 
 部署Runtime内のPythonコードが履歴・資料・ツール結果を先に集め、Bedrockモデルを1回呼びます。履歴の保存に成功した後で回答を返します。microVMが立ち上がり直しても、同じ `systemId` と部署から同じ `conversationId` を送れば、DynamoDBに有効な履歴がある限り会話を続けられます。Runtimeのアプリ処理予算は最大23秒、呼び出しLambdaは28秒、HTTP API統合は30秒です。呼び出しLambdaは回答、`conversationId`、`requestId` を元のHTTPリクエストの応答として返します。 [Runtime実装](../app/runtime.py) [呼び出しLambda実装](../app/handlers.py)
 
+費用上限を有効にした場合は、履歴確認の後、ナレッジ検索に進む前に月次台帳を読みます。上限に達していれば `429 MODEL_BUDGET_EXCEEDED` を返します。推論後はBedrockが返した使用量を台帳へ記録してから、会話ターンを保存します。 [費用上限の運用](operations.md#推論費用の月次上限)
+
 ## Runtime内部のツール認可
 
 APIに渡すシステムキーは入口で使います。共有AgentCore Gatewayの先では、ツールLambdaがKMS HMACで部署ごとの証明を検証します。Gatewayがターゲットを呼ぶときはGatewayのサービスロールを使うため、元Runtimeの部署を判定する根拠としてアプリケーション側が部署の証明を検証します。 [Gatewayターゲットの認証仕様](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-building-adding-targets-authorization.html)

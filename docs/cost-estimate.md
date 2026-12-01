@@ -1,5 +1,7 @@
 # AWS 費用の概算
 
+Bedrockの入出力トークン費用を全部署共通で抑えるには、任意の[推論費用の月次上限](operations.md#推論費用の月次上限)を設定します。台帳を有効にするとDynamoDBの読み書き・保存費が加わります。Runtime、KB、Gatewayなどの費用はこの上限の集計範囲外です。
+
 基準は米国東部（バージニア北部）`us-east-1`、AWS 公開料金の確認日は 2026 年 12 月 1 日です。金額は USD、税・為替・割引・クレジット・無料枠の適用前です。日本の請求先には日本の消費税が適用されます。無料枠の残量はアカウントの利用状況で変わります。例として Lambda は月 100 万リクエストと 400,000 GB 秒、KMS は対象リクエスト月 20,000 件の無料枠があります。顧客管理 KMS 鍵の月額はリクエスト無料枠の対象外です。[AWS Free Tier](https://aws.amazon.com/free/) · [Lambda 料金](https://aws.amazon.com/lambda/pricing/) · [KMS 料金](https://aws.amazon.com/kms/pricing/) · [AWS の日本の税務情報](https://aws.amazon.com/tax-help/japan/)
 
 ## 呼び出しがない月

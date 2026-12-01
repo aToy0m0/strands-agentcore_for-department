@@ -44,9 +44,12 @@ JSONオブジェクトの本文全体はUTF-8で32 KiB以下です。上記以�
 | `403` | Gatewayの認証拒否、または `FORBIDDEN` | キーと期限・失効、許可部署とデプロイ済み部署IDを確認 |
 | `404` | `CONVERSATION_NOT_FOUND` | 同じシステムと部署の会話IDか確認。有効な履歴がなければ新規開始 |
 | `409` | `CONVERSATION_BUSY`、`CONVERSATION_CONFLICT` | 同じ会話への並行送信を止め、先行処理の結果を確認 |
+| `429` | `MODEL_BUDGET_EXCEEDED` | 月次の推論費用上限。自動再送を止め、運用担当に確認 |
 | `502` | `RUNTIME_INVOCATION_FAILED`、`OUTCOME_UNKNOWN`、`UPSTREAM_FAILURE`、Runtime側の `INVALID_REQUEST` | `requestId` で起動、推論、履歴保存の結果を確認 |
 | `503` | `INVOCATION_PAUSED` | 受付再開後に必要なリクエストだけを手動で送信 |
 | `504` | `INVOCATION_DEADLINE`、`RUNTIME_DEADLINE`、`RUNTIME_TIMEOUT` | `requestId` と時刻で、処理や保存の結果を確認 |
+
+費用上限を有効にした環境で、モデルが使用量を返さなかった場合は `502 MODEL_USAGE_UNAVAILABLE` を返します。モデル呼び出しは発生しているため、再試行前に運用担当が `requestId` で状況を確認します。
 
 タイムアウトや通信切断でも、サーバー側では処理や保存が完了している場合があります。自動再送は無効にし、API Gatewayのアクセスログ、呼び出しLambda、Runtimeの順に処理を照合してから、再送の要否を判断します。同じ本文や `conversationId` の再送で重複を防げる保証はありません。Gatewayからエラーが返る前に切断された場合は、送信時刻と部署も記録してください。
 

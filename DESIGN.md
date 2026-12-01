@@ -50,6 +50,8 @@ IAMは対象プレフィックスの ListBucket と配下の GetObject を許可
 
 ## 管理とコスト
 
+オプションの `costControl` は全Runtimeで共有するBedrock推論費用の月次ソフト上限です。UTC月次行の強整合読み取りで判定し、Converseの入力・出力トークン数から整数のnano USDに換算します。部署とセッションに限定した利用イベントの条件付き登録と月次総額の加算を同じDynamoDBトランザクションで実行します。使用量が不明な場合はエラーを返して、会話履歴へ成功ターンを保存しません。台帳にはプロンプトや回答を入れません。 [上限と運用](docs/operations.md#推論費用の月次上限)
+
 初期のLambdaは4個。認証、同期起動、初期ツール、既定Runtimeログ保持設定を個別ロールで動かす。DynamoDBはキー台帳と会話用を各1つ、AgentCore Gatewayと初期ターゲットは各1つ。API、Gateway、機密データテーブルを分けて権限を管理する。全管理対象と既存参照は [リソース一覧](docs/resources.md) を参照。
 
 CFn YAMLは設定を1つ読み、部署ID・ターゲットIDから安定したLogical IDを生成する。RuntimeはPython 3.12のCodeZipを、Lambdaは別のZIPを使用する。同一アカウント・リージョンの既存配布用S3で、別々のオブジェクトキーとVersionIdを固定する。Runtimeロールは部署資料のListBucket／GetObjectに加え、Runtime ZIPの正確なキーと版に限ってGetObjectVersionを許可する。Runtime ZIPにSSE-KMSを使う場合は `runtime.kmsKeyId` を指定し、S3経由の復号を、その鍵とS3の暗号化コンテキストに限定する。S3 Bucket Keyの暗号化コンテキストはバケットARNになるため、個別のキー・版の制限はS3ポリシーで維持する。[CodeConfiguration](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-bedrockagentcore-runtime-codeconfiguration.html) [S3のバージョン制約](https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html) [S3の暗号化コンテキスト](https://docs.aws.amazon.com/AmazonS3/latest/userguide/specifying-kms-encryption.html)
