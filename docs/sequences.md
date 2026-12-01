@@ -131,3 +131,62 @@ sequenceDiagram
 ```
 
 デプロイ済み構成のAWS確認範囲は[実環境の検証項目](operations.md#実環境の検証項目)を参照してください。 [HTTPハンドラー](../app/handlers.py) [ツールの認可](../app/tools.py)
+
+## 必要な資料・ツールだけを呼び出す変更案
+
+現行実装はナレッジ検索とツール呼び出しを毎回行います。この案では、Runtimeが質問と会話履歴を見て、必要な参照先だけを使います。S3ファイルの読み取りとナレッジ検索に順序の依存はありません。図ではS3を先に、ナレッジを後にしています。
+
+```mermaid
+sequenceDiagram
+    participant C as クライアント（Pleasanter／Python）
+    participant H as API Gateway
+    participant L as 呼び出しLambda
+    participant R as 部署Runtime（Python実行）
+    participant M as Bedrock基盤モデル
+    participant D as DynamoDB 会話履歴
+    box AliceBlue 資料参照・ツール連携
+        participant S as 部署資料用S3
+        participant K as 部署Knowledge Base
+        participant G as 共有AgentCore Gateway
+        participant T as ツールLambda
+    end
+
+    C->>H: 部署APIへリクエスト
+    H->>L: 認証後にリクエストを渡す
+    L->>R: 対象部署を同期呼び出し
+
+    opt 新規セッションまたは既存環境が終了済み
+        R->>S: 部署用S3を読み取り専用でマウント
+        R->>R: CodeZipのPythonを起動
+    end
+    opt 会話の続き
+        R->>D: 有効な会話履歴を取得
+        D-->>R: 会話履歴
+    end
+
+    R->>R: 質問と履歴から必要な参照先を判定
+    opt 設定済みのS3ファイルが必要
+        R->>S: マウント先のファイルを読む
+        S-->>R: ファイルの内容
+    end
+    opt ナレッジ検索が必要
+        R->>K: 関連資料を検索
+        K-->>R: 資料の抜粋
+    end
+    opt ツールが必要
+        R->>G: 部署のHMAC証明を付けて呼び出す
+        G->>T: 証明を渡してツールを起動
+        T->>T: HMACと部署の権限を確認
+        T-->>G: ツール結果
+        G-->>R: ツール結果
+    end
+
+    R->>M: 質問・履歴・取得した情報で推論
+    M-->>R: 回答
+    R->>D: 質問と回答を保存（7日間）
+    R-->>L: 回答
+    L-->>H: 回答・conversationId・requestId
+    H-->>C: 元のHTTPリクエストに応答
+```
+
+新規会話で「こんにちは」だけなら、S3ファイルの読み取り、ナレッジ検索、GatewayとツールLambdaの呼び出しを省略します。S3のマウントは新規セッションの起動設定として行います。

@@ -9,7 +9,7 @@
 | [デプロイと運用](operations.md) | ZIPの版と暗号化、AWSでの作成・削除・キー台帳再利用の検証結果、疎通手順 |
 | [システム別キーの運用](key-operations.md) | キーの発行、DynamoDB登録、ローテーション、部署追加、失効 |
 | [部署Runtimeの呼び出しAPI](invoke-api.md) | Pleasanter／Python向けのリクエスト、応答、接続例 |
-| [部署Runtimeのシーケンス仕様](sequences.md) | API Gatewayの受付、Runtimeの起動と内部処理、共有Gatewayのツール認可 |
+| [部署Runtimeのシーケンス仕様](sequences.md) | API Gatewayの受付、Runtimeの起動と内部処理、共有Gatewayのツール認可、必要な資料・ツールだけを使う変更案 |
 | [リソース一覧](resources.md) | サンプルから生成した管理リソースと既存参照 |
 | [AWS 費用の概算](cost-estimate.md) | 固定費、利用料、配布ZIP保管費の見積もり |
 | [設計レビューの判断](review-decisions.md) | 設計上の判断と実環境での確認項目 |
