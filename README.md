@@ -16,4 +16,4 @@ Runtime は会話履歴を DynamoDB に保存し、同じ会話 ID で呼び出�
 
 ## 資料
 
-[資料一覧](docs/README.md)から、設計、運用、設定サンプル、費用と構成図を参照できます。[デプロイと運用](docs/operations.md)に、CloudFormation YAMLの生成、Runtime・Lambda ZIPのビルド、ローカル検証、展開手順、保持したキー台帳の再利用をまとめています。
+[資料一覧](docs/README.md)から、設計、運用、設定サンプル、費用と構成図を参照できます。業務システムを接続する場合は[呼び出しAPI](docs/invoke-api.md)と[キー運用手順](docs/key-operations.md)を参照してください。[デプロイと運用](docs/operations.md)に、CloudFormation YAMLの生成、Runtime・Lambda ZIPのビルド、ローカル検証、展開手順、保持したキー台帳の再利用をまとめています。
