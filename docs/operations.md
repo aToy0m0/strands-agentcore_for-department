@@ -29,7 +29,7 @@ cfn-lint 1.57.2 の同梱Runtimeスキーマには S3BucketMount がないため
 ## 承認後の展開
 
 1. 対象アカウント・リージョンでRuntime V2 ARM64、Gateway、直接S3マウント、CloudFormationリソース型、In-Region Nova Liteを確認する。部署用の既存S3、KBを所有者と照合する。固定プレフィックスのみを載せ、対象のKBへ同じ部署の資料が収録されていることを確認する。SSE-KMS資料は既存キーポリシーも確認する。
-2. 運用者が既存の非公開ECRと、バージョニング済みの配布用S3バケットを用意する。RuntimeはDockerfileから linux/arm64 の単一アーキテクチャでビルドしてECRに登録し、リポジトリ名とダイジェストを記録する。WindowsではDockerをWSL経由で実行する。package_lambda.py で作ったZIPをS3の不変オブジェクトとして登録し、ObjectVersionを記録する。スタックは参照だけを使用する。
+2. 運用者が既存の非公開ECRと、バージョニング済みの配布用S3バケットを用意する。Runtimeは Dockerfile を使って docker build --platform linux/arm64 でビルドする。依存組み立てはホスト用ビルドステージで行い、ARM64の最終ステージはファイルを配置する。WindowsではDockerをWSL経由で実行する。ビルドしたイメージをECRに登録し、リポジトリ名とダイジェストを記録する。package_lambda.py で作ったZIPをS3の不変オブジェクトとして登録し、ObjectVersionを記録する。スタックは参照だけを使用する。
 3. config.example.json を config.json にコピーし、既存リソースの参照とアセット版を設定する。初回は acceptingRequests を false にして generate.py を実行し、生成済みYAMLをlintする。正式な鍵や秘密は入力に含めない。
 4. 承認済みのデプロイ主体でCloudFormationスタックの変更セットを作成し、作成・更新・置換・削除とIAM許可をレビューする。テンプレートは CAPABILITY_IAM を要する。初回はスタック作成後、共有Gateway・ターゲット・3 RuntimeがREADYになり、ログ保持が180日であることを確認する。
 5. システムキーを管理操作で登録し、クライアントの秘密保管経路へ配布する。最低限の疎通試験には専用キーと合成データを使う。検証対象のAPIを使う時点で acceptingRequests を true にして更新する。拒否系とタイムアウトの検証が完了した後に利用システムへ展開する。
@@ -66,7 +66,7 @@ PleasanterのサーバスクリプトやPythonバッチは、その場で返る�
 
 ## 配備後と削除後を読み取りで確認する
 
-配備したスタックの完全なARNを控え、読み取り用プロファイルでステータスと管理リソースを確認する。KeyLedger の物理テーブル名、Conversations の物理テーブル名、各Runtimeとロググループの名前を確認記録に残す。認証情報や会話本文を記録に含めない。合成データの疎通確認を終え、今回のスタック削除を承認された場合だけ下記を実施する。
+配備したスタックの完全なARNを控える。読み取り用プロファイルで CloudFormation describe-stacks／list-stack-resources を実行し、KeyLedger と Conversations の物理テーブル名、各Runtime・Gateway・ロググループを確認記録に残す。AgentCore Controlの get-agent-runtime／get-gateway でREADY、DynamoDBの describe-time-to-live で Conversations の expiresAt、CloudWatch Logsの describe-log-groups で180日を確認する。認証情報や会話本文を記録に含めない。合成データの疎通確認を終え、今回のスタック削除を承認された場合だけ下記を実施する。
 
 ~~~powershell
 $region = '<展開先リージョン>'
