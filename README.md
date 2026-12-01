@@ -16,4 +16,4 @@ Runtime は会話履歴を DynamoDB に保存し、同じ会話 ID で呼び出�
 
 ## 開発状況
 
-[展開手順](docs/operations.md)に、設定ファイルからのCloudFormation YAML生成、Lambda ZIPのビルド、ローカル検証、承認後の展開手順をまとめています。[設計書](DESIGN.md)と[リソース一覧](docs/resources.md)で認可やリソースの対応を確認できます。AWS上での初回配備と実疎通は未実施です。
+[デプロイと運用](docs/operations.md)に、設定ファイルからのCloudFormation YAML生成、Lambda ZIPのビルド、ローカル検証、承認後の展開手順をまとめています。[設計書](DESIGN.md)と[リソース一覧](docs/resources.md)で認可やリソースの対応を確認できます。[AWS 費用の概算](docs/cost-estimate.md)で固定費、利用料、保管費を確認できます。
