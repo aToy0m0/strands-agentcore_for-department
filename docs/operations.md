@@ -117,11 +117,11 @@ $schema | Set-Content -Encoding utf8NoBOM out/registry/aws-bedrockagentcore-runt
 & ./.venv/Scripts/cfn-lint.exe -t out/template.yaml -r $region -s out/registry
 ```
 
-リポジトリの [validate-aws.ps1](../validate-aws.ps1) でも Registry の取得と `ValidateTemplate` を実行できます。対象は 51,200 バイト以内の生成テンプレートです。実設定の照合では、認証済みの非対話型 ReadOnly プロファイルを `-ReadProfile` に指定します。`-Config config.json` を指定すると、既存バケット・両 ZIP の版・Runtime ZIP の SSE-S3・モデル・KB・資料用 KMS キー・既存キー台帳の照合も行います。
+リポジトリの [validate-aws.ps1](../validate-aws.ps1) でも Registry の取得と `ValidateTemplate` を実行できます。実設定の照合では、認証済みの非対話型 ReadOnly プロファイルを `-ReadProfile` に指定します。`-Config config.json` を指定すると、既存バケット、両 ZIP の版、Runtime ZIP の暗号化、モデル、KB、資料用 KMS 鍵、既存キー台帳も照合します。生成 YAML が本文上限の 51,200 バイトを超える場合は、内容を変えずに圧縮した JSON を `-TemplatePath` に指定するか、非公開のテンプレート URL を使用します。CDK 合成で `S3BucketMount` の警告が出る場合は、合成後にも設定が残り、対象リージョンの Registry と `cfn-lint` で受理されることを確認します。
 
 ## アセット発行とスタック作成・更新
 
-アセットは S3 の `put-object` で発行します。開始前に、対象アカウント、リージョン、配布先、ビルド元、スタックと変更範囲の承認を取ります。CloudFormation の変更セット作成も書き込みです。適用は変更セットの内容をレビューしてから実行します。
+アセットは専用の発行権限を持つ主体で配布します。既存の CDK ブートストラップ環境では、Lambda ZIP と Runtime ZIP をそれぞれ S3 ファイルアセットにして CDK のファイル発行ロールで発行できます。発行したキー、版、暗号化は ReadOnly の `head-object` で確認します。対象アカウント、リージョン、配布先、ビルド元、スタックと変更範囲を確認し、変更セットの内容をレビューしてから適用します。次は直接アップロード権限があり、配布先が SSE-S3 を許可する場合の例です。
 
 ```powershell
 $deploymentIdentity = Invoke-DeploymentAws $writeProfile @('sts','get-caller-identity','--output','json') | ConvertFrom-Json
@@ -145,7 +145,7 @@ foreach ($asset in @('lambda', 'runtime')) {
 $cfg | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8NoBOM config.json
 ```
 
-Runtime ZIP は SSE-S3 で保存します。CloudFormation が使用するデプロイ主体は、指定オブジェクトと版の読み取り権限を事前に持つ必要があります。デプロイ主体には、AWS が直接コード配布で要求するオブジェクト読み取りも対象キーに絞って付与します。Runtime ロールの配布物権限は、対象の Runtime ZIP と `s3:VersionId` で絞ります。既存配布物を再利用する場合は両 ZIP を `head-object --version-id` で確認して発行を省きます。初回は `acceptingRequests: false` で配置し、基盤の状態を確認して疎通に移る段階で `true` に更新できます。[直接コード配布の権限](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-code-deploy-common-issues.html)
+Runtime ZIP が SSE-KMS で保存される場合は、`head-object` の `SSEKMSKeyId` と AWS KMS で同一アカウント・リージョンの有効な鍵を照合し、`runtime.kmsKeyId` に鍵 ID を指定します。配布主体と CloudFormation 実行主体にも、それぞれの処理に必要な S3 と KMS の許可が既存ポリシーにあることを確認します。Runtime ロールの配布物権限は、対象の Runtime ZIP と `s3:VersionId` で絞ります。既存配布物を再利用する場合は両 ZIP を `head-object --version-id` で確認して発行を省きます。初回は `acceptingRequests: false` で配置し、基盤の状態を確認して疎通に移る段階で `true` に更新できます。[直接コード配布の権限](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-code-deploy-common-issues.html) [S3のSSE-KMS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html)
 
 ```powershell
 & $py generate.py --config config.json --inventory
@@ -299,10 +299,10 @@ API Gateway のアクセスログ、呼び出し Lambda、対象 Runtime の順�
 
 ## 保持したキー台帳の再利用
 
-1. 初回は `existingKeyLedgerName` を省略して作成する。ReadOnlyで `KeyLedgerName` 出力の物理名を記録する。
+1. 初回は `existingKeyLedgerName` を省略して作成する。ReadOnly で `KeyLedgerName` の物理名、テーブル ARN、`TableId`、スタック ARN を記録する。
 2. 初回スタックを削除した後、台帳が `ACTIVE` で残っていることを確認する。
 3. 再デプロイの設定に `"existingKeyLedgerName": "example-retained-keys"` の形式で記録した名前を設定する。`example-retained-keys` は架空の名前。`validate-aws.ps1 -Config config.json -ReadProfile readonly -Region <region>` で、同一アカウント・リージョンのARN、`ACTIVE`、文字列の `pk` だけを使うHASHキー、KMS暗号化の `ENABLED`、`deleteAfter` TTLの `ENABLED` を照合する。所有者と既存のキー行の契約、KMSキーポリシーやテーブルのリソースポリシーも確認する。[DynamoDBの暗号化](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.tutorial.html) [TTLの読み取り](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TimeToLiveDescription.html)
-4. `KeyLedger` の作成が変更セットに含まれず、認証・nonce用IAMが指定テーブルを参照していることをレビューする。再デプロイ後の `KeyLedgerName` は同じ名前になる。再デプロイしたスタックの削除後にも元の台帳が `ACTIVE` で残ることを確認する。
+4. `KeyLedger` の作成が変更セットに含まれず、認証・nonce 用 IAM が指定テーブルを参照していることをレビューする。再デプロイ後はスタック ARN が新しくなり、`KeyLedgerName`、テーブル ARN、`TableId` が一致することを確認する。認証 Lambda とツール Lambda の `KEY_TABLE` と、対応する IAM の `KEY#` 読取り、`NONCE#` 書込みも照合する。再デプロイしたスタックの削除後に元の台帳が同じ `TableId` のまま `ACTIVE` で残ることを確認する。
 
 ## 検証環境の削除
 

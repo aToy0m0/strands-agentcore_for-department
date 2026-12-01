@@ -187,3 +187,18 @@ class TemplateTests(unittest.TestCase):
         cfg["departments"]["sales"].update(bucket=cfg["runtime"]["bucket"], prefix="runtime/")
         with self.assertRaisesRegex(ValueError, "ZIP is within"):
             generate.stack(cfg)
+
+    def test_kms_distribution_zip_decryption_is_scoped(self):
+        cfg = copy.deepcopy(self.config)
+        code = cfg["runtime"]
+        code["kmsKeyId"] = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        resources = generate.stack(cfg)["Resources"]
+        policies = resources["DepartmentSalesRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        decrypt, = [s for s in policies if s.get("Action") == "kms:Decrypt"]
+        self.assertEqual(decrypt["Resource"], generate.arn(
+            "kms:${AWS::Region}:${AWS::AccountId}:key/" + code["kmsKeyId"]))
+        self.assertEqual(decrypt["Condition"]["StringEquals"], {
+            "kms:ViaService": generate.sub("s3.${AWS::Region}.${AWS::URLSuffix}"),
+            "kms:EncryptionContext:aws:s3:arn": [generate.arn("s3:::" + code["bucket"] + "/" + code["key"]),
+                                                generate.arn("s3:::" + code["bucket"])],
+        })
