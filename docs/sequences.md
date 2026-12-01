@@ -59,8 +59,8 @@ sequenceDiagram
     participant D as DynamoDB 会話履歴
     participant B as DynamoDB 予算台帳
     box AliceBlue 資料参照・ツール連携
-        participant S as 部署資料用S3
-        participant K as 部署Knowledge Base
+        participant S as 部署資料用S3（複数可）
+        participant K as 部署Knowledge Base（複数可）
         participant G as 共有AgentCore Gateway
         participant T as ツールLambda
     end
@@ -73,7 +73,7 @@ sequenceDiagram
         A->>A: 既存の実行環境に POST /invocations
     else 新規セッションまたは実行環境が終了済み
         A->>A: microVMを起動
-        A->>S: 部署用S3を読み取り専用でマウント
+        A->>S: 設定済みのS3プレフィックスを読み取り専用でマウント
         A->>A: CodeZipのPythonを起動し、POST /invocations
     end
     opt 会話の続き
@@ -89,11 +89,15 @@ sequenceDiagram
             H-->>C: 429 MODEL_BUDGET_EXCEEDED
         end
     end
-    A->>K: 質問に関連する資料を最大3件検索
-    K-->>A: 資料の抜粋
+    loop 設定したKnowledge Baseごと
+        A->>K: 質問に関連する資料を最大3件検索
+        K-->>A: 資料の抜粋
+    end
     opt 参照ファイルを設定済み
-        A->>S: マウント内の指定ファイルを読む
-        S-->>A: ファイルの内容
+        loop 設定したファイルごと
+            A->>S: マウント内の指定ファイルを読む
+            S-->>A: ファイルの内容
+        end
     end
     A->>G: 部署のHMAC証明を付けてツールを呼ぶ
     G->>T: ツールを起動し、部署の証明を渡す

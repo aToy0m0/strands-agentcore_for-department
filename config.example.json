@@ -15,9 +15,51 @@
     "version": "EXAMPLE_RUNTIME_VERSION"
   },
   "departments": {
-    "sales": {"label": "営業部", "bucket": "example-department-data", "prefix": "sales/", "kb": "EXAMPLE001"},
-    "support": {"label": "サポート部", "bucket": "example-department-data", "prefix": "support/", "kb": "EXAMPLE002"},
-    "systems": {"label": "システム部", "bucket": "example-department-data", "prefix": "systems/", "kb": "EXAMPLE003"}
+    "sales": {
+      "label": "営業部",
+      "knowledgeBases": [
+        "EXAMPLE001",
+        "EXAMPLE005"
+      ],
+      "s3Mounts": [
+        {
+          "bucket": "example-department-data",
+          "prefix": "sales/",
+          "mountPath": "/mnt/department"
+        },
+        {
+          "bucket": "example-department-data",
+          "prefix": "sales-archive/",
+          "mountPath": "/mnt/archive"
+        }
+      ]
+    },
+    "support": {
+      "label": "サポート部",
+      "knowledgeBases": [
+        "EXAMPLE002"
+      ],
+      "s3Mounts": [
+        {
+          "bucket": "example-department-data",
+          "prefix": "support/",
+          "mountPath": "/mnt/department"
+        }
+      ]
+    },
+    "systems": {
+      "label": "システム部",
+      "knowledgeBases": [
+        "EXAMPLE003"
+      ],
+      "s3Mounts": [
+        {
+          "bucket": "example-department-data",
+          "prefix": "systems/",
+          "mountPath": "/mnt/department"
+        }
+      ]
+    }
   },
   "mcpTargets": {}
 }

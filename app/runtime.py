@@ -160,14 +160,21 @@ def run(payload, config=os.environ):
             assert_can_invoke(ddb, budget_table, month, budget["limit"])
         stage = "retrieve"
         LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)
-        sources = client(session, "bedrock-agent-runtime", deadline, 6).retrieve(
-            knowledgeBaseId=config["KB_ID"], retrievalQuery={"text": prompt[:1000]},
-            retrievalConfiguration={"vectorSearchConfiguration": {"numberOfResults": 3}})
-        excerpts = [item.get("content", {}).get("text", "")[:2000]
-                    for item in sources.get("retrievalResults", [])]
-        if "CONTEXT_FILE" in config:
+        kb_ids = strict_json(config["KB_IDS"]) if "KB_IDS" in config else [config["KB_ID"]]
+        excerpts = []
+        for kb_id in kb_ids:
+            sources = client(session, "bedrock-agent-runtime", deadline, 6).retrieve(
+                knowledgeBaseId=kb_id, retrievalQuery={"text": prompt[:1000]},
+                retrievalConfiguration={"vectorSearchConfiguration": {"numberOfResults": 3}})
+            excerpts.extend(item.get("content", {}).get("text", "")[:2000]
+                            for item in sources.get("retrievalResults", []))
+        if "CONTEXT_FILES" in config:
+            context_files = strict_json(config["CONTEXT_FILES"])
+        else:
+            context_files = [config["CONTEXT_FILE"]] if "CONTEXT_FILE" in config else []
+        for context_file in context_files:
             stage = "s3_mount"
-            with open(config["CONTEXT_FILE"], encoding="utf-8") as file:
+            with open(context_file, encoding="utf-8") as file:
                 excerpts.append(file.read(2000))
         stage = "tools"
         LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)

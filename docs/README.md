@@ -13,7 +13,7 @@
 | [リソース一覧](resources.md) | サンプルから生成した管理リソースと既存参照 |
 | [AWS 費用の概算](cost-estimate.md) | 固定費、利用料、配布ZIP保管費の見積もり、推論費用の上限 |
 | [設計レビューの判断](review-decisions.md) | 設計上の判断と実環境での確認項目 |
-| [設定サンプル](../config.example.json) | 架空の配布先・資料を使った3部署の分離例 |
+| [設定サンプル](../config.example.json) | 架空の配布先・資料を使った3部署の分離例。営業部に複数KBとS3マウントを設定 |
 | [全体構成図](architecture/01-overview.png) | HTTP APIを経由する同期実行と会話履歴 |
 | [部署権限・データ・ツール構成図](architecture/02-data-and-tools.png) | 部署データ、任意の予算台帳、共有Gatewayの認可境界 |
 | [編集用構成図](architecture/department-agentcore.drawio) | 構成図2ページの編集元 |
