@@ -117,7 +117,7 @@ $schema | Set-Content -Encoding utf8NoBOM out/registry/aws-bedrockagentcore-runt
 & ./.venv/Scripts/cfn-lint.exe -t out/template.yaml -r $region -s out/registry
 ```
 
-リポジトリの [validate-aws.ps1](../validate-aws.ps1) でも Registry の取得と `ValidateTemplate` を実行できます。実設定の照合では、認証済みの非対話型 ReadOnly プロファイルを `-ReadProfile` に指定します。`-Config config.json` を指定すると、既存バケット、両 ZIP の版、Runtime ZIP の暗号化、モデル、KB、資料用 KMS 鍵、既存キー台帳も照合します。生成 YAML が本文上限の 51,200 バイトを超える場合は、内容を変えずに圧縮した JSON を `-TemplatePath` に指定するか、非公開のテンプレート URL を使用します。CDK 合成で `S3BucketMount` の警告が出る場合は、合成後にも設定が残り、対象リージョンの Registry と `cfn-lint` で受理されることを確認します。
+リポジトリの [validate-aws.ps1](../validate-aws.ps1) でも Registry の取得と `ValidateTemplate` を実行できます。既定の `default` が認証済みの非対話型 ReadOnly プロファイルであることを確認します。環境に応じて `-ReadProfile` で指定できます。`-Config config.json` を指定すると、既存バケット、両 ZIP の版、Runtime ZIP の暗号化、モデル、KB、資料用 KMS 鍵、既存キー台帳も照合します。生成 YAML が本文上限の 51,200 バイトを超える場合は、内容を変えずに圧縮した JSON を `-TemplatePath` に指定するか、非公開のテンプレート URL を使用します。CDK 合成で `S3BucketMount` の警告が出る場合は、合成後にも設定が残り、対象リージョンの Registry と `cfn-lint` で受理されることを確認します。
 
 ## アセット発行とスタック作成・更新
 
@@ -186,7 +186,18 @@ Invoke-DeploymentAws $readProfile @('cloudformation','wait',$waiter,'--stack-nam
 
 ### CDK で同じテンプレートを扱う場合
 
-生成済み YAML と `out/deployment.json` を [CDK アプリ](../cdk_app.cjs) が読み込み、Logical ID を維持します。Node.js と npm がある環境で、固定版の依存を `npm ci` で取得し、`node node_modules/aws-cdk/bin/cdk synth --profile cdkdep` で合成します。既存のバージョン指定アセットを参照するため CDK のアセット配布や bootstrap は不要です。合成結果にも Registry スキーマを指定して lint します。CDK から適用する場合は、同じ承認・差分確認を経て `node node_modules/aws-cdk/bin/cdk deploy <project> --profile cdkdep` を使い、既存環境では前回のスタック名と配置先を確認します。[CDK CfnInclude](https://docs.aws.amazon.com/cdk/v2/guide/use-cfn-template.html)
+生成済み YAML と `out/deployment.json` を [CDK アプリ](../cdk_app.cjs) が読み込み、Logical ID を維持します。Node.js と npm がある環境で、固定版の依存を `npm ci` で取得し、`node node_modules/aws-cdk/bin/cdk synth --profile cdkdep` で合成します。Lambda と Runtime の ZIP は先に発行し、その版を設定に記録してください。
+
+既存ブートストラップの標準ロールでテンプレートを配布する場合は、承認済みバケットとリリース専用プレフィックスを合成時に指定します。CDK 実行者のアカウント、設定のリージョン、配布先を事前に照合します。プロジェクト名、対象アカウント、リージョンとロール ARN をクラウドアセンブリで再確認してください。以下の変数には同じリリースの値を引き継ぎます。
+
+```powershell
+node node_modules/aws-cdk/bin/cdk synth --no-lookups --profile $writeProfile -c "bootstrapFileBucket=$($cfg.runtime.bucket)" -c "bootstrapFilePrefix=$releasePrefix" --output $assembly
+node node_modules/aws-cdk/bin/cdk diff $stack --no-change-set --app $assembly --profile $writeProfile
+# 差分の承認後
+node node_modules/aws-cdk/bin/cdk deploy $stack --app $assembly --profile $writeProfile
+```
+
+`$releasePrefix` の末尾は `/` とし、`$assembly` は Git 管理外の出力先にします。合成結果にも対象リージョンの Registry スキーマを指定して lint します。デプロイではテンプレートのオブジェクト版も記録します。[CDK CfnInclude](https://docs.aws.amazon.com/cdk/v2/guide/use-cfn-template.html) [CDK の合成と既存ブートストラップ](https://docs.aws.amazon.com/cdk/v2/guide/synthesizer-reference.html)
 
 ## デプロイ後の ReadOnly 確認
 
@@ -307,10 +318,10 @@ API Gateway のアクセスログ、呼び出し Lambda、対象 Runtime の順�
 ## 検証環境の削除
 
 1. ReadOnly でデプロイ後の確認を完了し、今回作成したスタックの完全な ARN、アカウント、リージョン、CloudFormation のリソース一覧、`KeyLedgerName` 出力を記録します。利用元を停止し、会話・ログの消失と終了保護の状態を所有者と確認します。削除前にテンプレートを取得します。スタックで作成した台帳は `KeyLedger` の `DeletionPolicy: Retain` を、既存台帳を参照する場合は `KeyLedger` が管理対象に含まれないことを確認します。
-2. 削除の承認後、対象スタック ARN を指定して削除し、ReadOnly で完了を待ちます。
+2. 削除の承認後、対象スタック ARN を照合し、ReadOnly で完了を待ちます。CDK が配置したスタックは、配置時のクラウドアセンブリと同じスタック名を `cdk destroy <stack-name> --app <assembly-directory> --profile <deployment-profile>` に渡します。CDK は名前で対象を選ぶため、実行直前にその名前の現在の ARN が記録と一致することを確認します。CloudFormation CLI で削除する場合は、次のように ARN を指定できます。
 
    ```powershell
-   $target = (Invoke-DeploymentAws $readProfile @('cloudformation','describe-stacks','--stack-name',$stackId,
+   $target = (Invoke-DeploymentAws $readProfile @('cloudformation','describe-stacks','--stack-name',$stack,
        '--output','json') | ConvertFrom-Json).Stacks[0]
    if ($target.StackId -cne $stackId -or $target.StackStatus -notin @('CREATE_COMPLETE','UPDATE_COMPLETE')) {
        throw '削除するスタックの ARN と状態を確認してください。'
@@ -328,7 +339,7 @@ API Gateway のアクセスログ、呼び出し Lambda、対象 Runtime の順�
    Invoke-DeploymentAws $readProfile @('cloudformation','list-stack-resources','--stack-name',$stackId,
        '--query','StackResourceSummaries[].[LogicalResourceId,PhysicalResourceId,ResourceStatus]')
    Invoke-DeploymentAws $readProfile @('dynamodb','describe-table','--table-name',$ledgerName,
-       '--query','Table.[TableName,TableStatus]')
+       '--query','Table.[TableName,TableArn,TableId,TableStatus]')
    ```
 
 3. ReadOnly でスタックが `DELETE_COMPLETE`、キー台帳が `ACTIVE` であること、他の管理対象が削除済みであることを確認します。スタックで作成した `KeyLedger` は `DELETE_SKIPPED`、既存参照の台帳はスタックリソース一覧に現れません。削除前に控えた ID で Runtime、Gateway、会話テーブルを照会し、存在しないことを確認します。Runtime の既定ログはカスタムリソースがスタックの所有タグを照合して削除します。CloudWatch Logs の `describe-log-groups --log-group-name-prefix` で記録したグループが消えたことを確認します。KMS 鍵はサービスの待機期間中は `PendingDeletion` です。失敗時はスタックイベントを取得し、残存理由を確認します。
@@ -339,7 +350,16 @@ API Gateway のアクセスログ、呼び出し Lambda、対象 Runtime の順�
 
 ## 実環境の検証項目
 
-ローカルではサンプル設定からの YAML 生成、単体テスト、Runtime ZIP と Lambda ZIP の作成を確認済みです。実設定によるスタックの作成・更新・削除と API 疎通は未検証です。対象環境で ReadOnly の確認を完了し、承認後に合成データを使って次を確認します。
+2026年12月1日、`us-east-1` の検証環境で受付を停止し、明示的に共有を許可した資料プレフィックスと KB で、初回作成、削除、キー台帳を指定した再作成、再削除を確認しました。
+
+| 照合箇所 | 確認結果 |
+| --- | --- |
+| スタック、Runtime、Gateway | 両回で `CREATE_COMPLETE`。3 Runtime と既定エンドポイントが `READY`。Runtime は V2、Python 3.12 の CodeZip、指定したオブジェクト版とマウント設定。共有 Gateway と初期ターゲットは `READY`。 |
+| TTL とログ | キー台帳と会話テーブルの TTL が `ENABLED`。Runtime の既定ログを含む8グループは180日保持。 |
+| キー台帳の再利用 | 同じ論理スタック名で別のスタック ARN が採番された。台帳の名前、ARN、`TableId` は同じで、再作成時の CloudFormation 管理対象には含まれなかった。認証・ツール Lambda の参照先と IAM の `KEY#`／`NONCE#` 条件を照合した。 |
+| 削除 | 両回ともスタックは `DELETE_COMPLETE`。元のキー台帳は `ACTIVE`。Runtime、Gateway、会話テーブルとログは削除され、HMAC 鍵は削除待機に入った。配布 ZIP とテンプレートの版は配布 S3 に残った。 |
+
+API 疎通、実際のマウント読み取り、部署間分離、稼働中のスタック更新は次の検証で扱います。対象環境で ReadOnly の確認を完了し、承認後に合成データを使って確認します。AWS CLI の出力に `platformVersion` やマウント設定がない場合は、これらのフィールドを扱える CLI または SDK で `GetAgentRuntime` を照会してください。[GetAgentRuntime](https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_GetAgentRuntime.html)
 
 - Runtime の `get-agent-runtime` で `codeConfiguration` の Python 3.12、専用キー、VersionId を照合する。Runtime V2 の初回起動、S3 マウント、許可範囲の一覧・読み取り、別部署と書き込み先への拒否を確認する。承認済みの共用検証では両方のロールに共有データが許可されるため、別部署データの拒否は参照を分けた構成で確認する。
 - 許可 KB の `Retrieve`、他部署 KB と `RetrieveAndGenerate` の拒否、同一リージョンの非ストリーム推論、HTTP API の統合タイムアウト内の応答。
