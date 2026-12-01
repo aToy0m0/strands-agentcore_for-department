@@ -1,0 +1,34 @@
+/_*/
+
+# Local deployment inputs and credentials
+/config.json
+/config.local.*
+/config/*.json
+!/config/*.example.json
+/.aws/
+.env
+.env.*
+!.env.example
+credentials
+credentials.*
+secrets/
+keys/
+*.pem
+*.key
+*.p12
+/key-ledger/
+/key-ledger*.json
+
+# Local reports, packages, and generated templates
+*.log
+/logs/
+/dist/
+/build/
+/out/
+/artifacts/
+/cdk.out/
+*.zip
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/
