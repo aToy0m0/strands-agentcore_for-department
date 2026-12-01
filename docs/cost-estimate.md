@@ -21,7 +21,7 @@
 | AgentCore Runtime V2 | 10,000 × (3 vCPU 秒 × 0.1276 USD／vCPU 時間 + 70 GB 秒 × 0.0169 USD／GB 時間) ÷ 3,600。例のメモリ時間は 1 GB で処理・待機を合わせて 70 秒と仮定。[AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/) | 4.349 |
 | Bedrock Nova Lite | 10,000 × (入力 2,000 × 0.06 USD + 出力 300 × 0.24 USD) ÷ 100 万トークン。入力に履歴と資料抜粋等を含む。[Bedrock 料金](https://aws.amazon.com/bedrock/pricing/) · [Nova Lite の AWS 公開単価例](https://aws.amazon.com/blogs/migration-and-modernization/migrate-your-ai-workloads-to-amazon-bedrock-with-aws-transform/) | 1.920 |
 | AgentCore Gateway | 30,000 課金対象操作と仮定 × 0.005 USD ÷ 1,000。実装は各回で MCP 初期化、初期化完了通知、ツール実行を送る。各操作の請求上の計上数は利用明細で確認。[AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/) | 0.150 |
-| KMS MAC | (10,000 GenerateMac + 10,000 VerifyMac) × 0.03 USD ÷ 10,000。資料の SSE-KMS 復号は別途。[KMS 料金](https://aws.amazon.com/kms/pricing/) | 0.060 |
+| KMS MAC | (10,000 GenerateMac + 10,000 VerifyMac) × 0.03 USD ÷ 10,000。資料と配布 ZIP の SSE-KMS 利用は別途。[KMS 料金](https://aws.amazon.com/kms/pricing/) | 0.060 |
 | API Gateway HTTP API | 10,000 × 1 USD ÷ 100 万。データ転送量は別途。[API Gateway 料金](https://aws.amazon.com/api-gateway/pricing/) | 0.010 |
 | Lambda | 30,000 件 × 0.20 USD ÷ 100 万 + 10,000 × (0.05 + 10 + 0.15) 秒 × 0.125 GB × 0.0000166667 USD／GB 秒。順に認証、Runtime 呼び出し、初期ツールの Lambda を仮定。[Lambda 料金](https://aws.amazon.com/lambda/pricing/) | 0.219 |
 | DynamoDB の読み書き | 強整合 26,000 読み取り単位 × 0.125 USD ÷ 100 万 + 50,000 書き込み単位 × 0.625 USD ÷ 100 万。認証 1 読み取り／回、継続時の履歴メタデータと Query 各 1 単位、ツール nonce 1 書き込みと履歴の 2 項目のトランザクション（各 2 単位）を仮定。[DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/) | 0.035 |

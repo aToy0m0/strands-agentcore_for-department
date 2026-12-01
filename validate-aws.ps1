@@ -2,10 +2,11 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Region,
     [string]$Config,
-    [string]$ReadProfile = 'cdkdep'
+    [string]$ReadProfile = 'cdkdep',
+    [string]$TemplatePath = (Join-Path $PSScriptRoot 'out/template.yaml')
 )
 $ErrorActionPreference = 'Stop'
-$template = Join-Path $PSScriptRoot 'out/template.yaml'
+$template = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TemplatePath)
 if (-not (Test-Path -LiteralPath $template -PathType Leaf)) {
     throw 'Generate out/template.yaml before validation.'
 }
@@ -71,11 +72,19 @@ try {
         if ($LASTEXITCODE -ne 0 -or $versioning -cne 'Enabled') { throw 'Distribution bucket versioning must be enabled.' }
         aws s3api head-object --bucket $settings.lambda.bucket --key $settings.lambda.key --version-id $settings.lambda.version --expected-bucket-owner $account @awsOptions | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Lambda ZIP ObjectVersion check failed.' }
-        $runtimeZip = aws s3api head-object --bucket $settings.runtime.bucket --key $settings.runtime.key --version-id $settings.runtime.version --expected-bucket-owner $account --query '{VersionId:VersionId,Length:ContentLength,Encryption:ServerSideEncryption}' --output json @awsOptions
+        $runtimeZip = aws s3api head-object --bucket $settings.runtime.bucket --key $settings.runtime.key --version-id $settings.runtime.version --expected-bucket-owner $account --query '{VersionId:VersionId,Length:ContentLength,Encryption:ServerSideEncryption,KeyArn:SSEKMSKeyId}' --output json @awsOptions
         if ($LASTEXITCODE -ne 0) { throw 'Runtime ZIP ObjectVersion check failed.' }
         $runtimeZipInfo = $runtimeZip | ConvertFrom-Json
-        if ($runtimeZipInfo.VersionId -cne $settings.runtime.version -or $runtimeZipInfo.Length -le 0 -or $runtimeZipInfo.Encryption -cne 'AES256') {
-            throw 'Runtime ZIP must reference the expected non-empty SSE-S3 object version.'
+        if ($runtimeZipInfo.VersionId -cne $settings.runtime.version -or $runtimeZipInfo.Length -le 0) {
+            throw 'Runtime ZIP must reference the expected non-empty object version.'
+        }
+        if ($settings.runtime.kmsKeyId) {
+            $expectedKey = "arn:${partition}:kms:${Region}:${account}:key/$($settings.runtime.kmsKeyId)"
+            if ($runtimeZipInfo.Encryption -cne 'aws:kms' -or $runtimeZipInfo.KeyArn -cne $expectedKey) {
+                throw 'Runtime ZIP must use the configured SSE-KMS key in this account and Region.'
+            }
+        } elseif ($runtimeZipInfo.Encryption -cne 'AES256') {
+            throw 'Set the Runtime ZIP KMS key ID for an SSE-KMS object.'
         }
         aws bedrock get-foundation-model --model-identifier $settings.model @awsOptions | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Bedrock foundation model check failed.' }

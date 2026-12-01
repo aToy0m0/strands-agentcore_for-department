@@ -52,11 +52,14 @@ def logical(value):
 
 
 def validate_zip(asset, name):
-    fields(asset, ("bucket", "key", "version"))
+    fields(asset, ("bucket", "key", "version"), ("kmsKeyId",) if name == "runtime" else ())
     check(matches(asset["bucket"], BUCKET) and matches(asset["key"], r"[A-Za-z0-9][A-Za-z0-9._/-]{0,500}\.zip")
           and not any(part in {"", ".", ".."} for part in asset["key"].split("/"))
           and matches(asset["version"], r"[A-Za-z0-9._+/=\-]{1,1024}")
           and asset["version"].lower() not in {"null", "none"}, f"{name}: expected versioned S3 ZIP")
+    if "kmsKeyId" in asset:
+        check(matches(asset["kmsKeyId"], r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"),
+              "runtime: invalid distribution KMS key ID")
 
 
 def validate(cfg):
@@ -328,6 +331,13 @@ def stack(cfg):
         if "documentKeyId" in item:
             data.append(statement("kms:Decrypt", arn("kms:" + account_region + "key/" + item["documentKeyId"]),
                                   {"StringEquals": {"kms:ViaService": sub("s3.${AWS::Region}.${AWS::URLSuffix}")}}))
+        if "kmsKeyId" in code:
+            data.append(statement("kms:Decrypt", arn("kms:" + account_region + "key/" + code["kmsKeyId"]), {
+                "StringEquals": {
+                    "kms:ViaService": sub("s3.${AWS::Region}.${AWS::URLSuffix}"),
+                    "kms:EncryptionContext:aws:s3:arn": [code_object, arn("s3:::" + code["bucket"])],
+                },
+            }))
         role(executor, "bedrock-agentcore.amazonaws.com", [
             *data,
             statement(["logs:CreateLogGroup", "logs:DescribeLogStreams"], arn(log_arn_prefix + name + "-*")),
