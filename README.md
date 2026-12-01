@@ -12,8 +12,8 @@ Runtime は会話履歴を DynamoDB に保存し、同じ会話 ID で呼び出�
 
 ![業務システムから部署別 AgentCore Runtime を同期起動する構成](docs/architecture/01-overview.png)
 
-図は現時点の設計案です。 [部署権限とデータ・ツールの詳細](docs/architecture/02-data-and-tools.png) · [編集用 draw.io](docs/architecture/department-agentcore.drawio)
+[部署権限とデータ・ツールの詳細](docs/architecture/02-data-and-tools.png) · [編集用 draw.io](docs/architecture/department-agentcore.drawio)
 
 ## 開発状況
 
-[設計書](DESIGN.md)を公開しています。CloudFormation テンプレート、実行コード、設定サンプル、検証・デプロイ手順は実装中です。
+[展開手順](docs/operations.md)に、設定ファイルからのCloudFormation YAML生成、Lambda ZIPのビルド、ローカル検証、承認後の展開手順をまとめています。[設計書](DESIGN.md)と[リソース一覧](docs/resources.md)で認可やリソースの対応を確認できます。AWS上での初回配備と実疎通は未実施です。

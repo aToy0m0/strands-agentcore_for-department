@@ -43,7 +43,11 @@ def gateway_tool(event, context):
     headers = metadata.get("bedrockAgentCorePropagatedHeaders")
     if not isinstance(headers, dict):
         raise Rejected("missing gateway header context")
-    return authorize_tool(header_value({"headers": headers}, PROOF_HEADER), event)
+    return tool_result(authorize_tool(header_value({"headers": headers}, PROOF_HEADER), event))
+
+
+def tool_result(value):
+    return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=True)}]}
 
 
 def is_gateway(iam, role_arn):
@@ -99,7 +103,7 @@ def mcp(event, _context):
         except Rejected:
             result = {"isError": True, "content": [{"type": "text", "text": "Forbidden"}]}
         else:
-            result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=True)}]}
+            result = tool_result(value)
     else:
         return response(200, {**envelope, "error": {"code": -32601, "message": "Method not found"}})
     return response(200, {**envelope, "result": result})

@@ -1,0 +1,7 @@
+{
+  "app": "node cdk_app.cjs",
+  "output": "out/cdk",
+  "versionReporting": false,
+  "pathMetadata": false,
+  "assetMetadata": false
+}

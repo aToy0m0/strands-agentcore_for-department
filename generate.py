@@ -142,6 +142,8 @@ def stack(cfg):
             item["DependsOn"] = list(depends)
         if retain:
             item.update(DeletionPolicy="Retain", UpdateReplacePolicy="Retain")
+        elif kind in {"AWS::DynamoDB::Table", "AWS::Logs::LogGroup"}:
+            item.update(DeletionPolicy="Delete", UpdateReplacePolicy="Delete")
         resources[name] = item
 
     def role(name, service, access=(), trust=None):
@@ -155,7 +157,7 @@ def stack(cfg):
 
     def group(name, prefix):
         add(name, "AWS::Logs::LogGroup", "180日の運用ログ",
-            {"LogGroupName": sub(prefix + "/${AWS::StackName}-" + name), "RetentionInDays": 180}, retain=True)
+            {"LogGroupName": sub(prefix + "/${AWS::StackName}-" + name), "RetentionInDays": 180})
 
     asset = cfg["lambda"]
 
@@ -222,7 +224,7 @@ def stack(cfg):
         "AttributeDefinitions": pk + [{"AttributeName": "sk", "AttributeType": "S"}],
         "KeySchema": schema(("pk", "HASH"), ("sk", "RANGE")),
         "TimeToLiveSpecification": {"AttributeName": "expiresAt", "Enabled": True},
-    }, retain=True)
+    })
 
     function("Authorizer", "app.handlers.authorize", "強整合のシステムキー認証",
              [statement("dynamodb:GetItem", att("KeyLedger"), leading("KEY#*"))], {"KEY_TABLE": ref("KeyLedger")})
@@ -255,9 +257,16 @@ def stack(cfg):
     runtime_name_prefix = project.replace("-", "_") + "_"
     log_arn_prefix = "logs:" + account_region + "log-group:/aws/bedrock-agentcore/runtimes/"
     function("SetRuntimeRetention", "app.log_retention.handler", "Runtime既定ログの保持期間を設定", [
-        statement(["logs:CreateLogGroup", "logs:PutRetentionPolicy"],
+        statement(["logs:CreateLogGroup", "logs:PutRetentionPolicy", "logs:TagResource",
+                   "logs:ListTagsForResource", "logs:DeleteLogGroup"],
                   arn(log_arn_prefix + runtime_name_prefix + "*-DEFAULT")),
-    ], timeout=30)
+        statement("logs:DescribeLogGroups", "*"),
+    ], timeout=90)
+    add("RuntimeLogCleanup", "Custom::RuntimeLogRetention", "Runtime削除後に当該スタックの既定ログを削除", {
+        "ServiceToken": att("SetRuntimeRetention"), "ServiceTimeout": 100, "Mode": "cleanup",
+        "LogGroupPrefix": "/aws/bedrock-agentcore/runtimes/" + runtime_name_prefix,
+        "LogArnPrefix": arn(log_arn_prefix),
+    })
 
     keys, runtimes = {}, {}
     runtime_arns, ready = [], []
@@ -328,7 +337,7 @@ def stack(cfg):
                 "Bucket": item["bucket"], "Prefix": item["prefix"], "MountPath": "/mnt/department",
             }}],
             "LifecycleConfiguration": {"IdleRuntimeSessionTimeout": 60, "MaxLifetime": 120},
-        })
+        }, depends=("RuntimeLogCleanup",))
         scope = {"ArnEquals": {"aws:AgentCoreRuntimeSourceArn": runtime_arn}}
         conversation_scope = {**scope,
             "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [dep + "#${aws:AgentCoreRuntimeSourceSid}"]},
@@ -361,6 +370,7 @@ def stack(cfg):
             "ServiceToken": att("SetRuntimeRetention"), "ServiceTimeout": 60,
             "LogGroupName": sub("/aws/bedrock-agentcore/runtimes/${RuntimeId}-DEFAULT",
                                 RuntimeId=att(runtime, "AgentRuntimeId")),
+            "LogArnPrefix": arn(log_arn_prefix),
         })
         ready += [base + "SessionPolicy", base + "InvokeGuard", base + "RuntimeLog"]
 
@@ -424,8 +434,10 @@ def stack(cfg):
                                                "InvokeHttpPermission", *ready]
 
     return {"AWSTemplateFormatVersion": "2010-09-09", "Description": "Department AgentCore Runtime",
+            "Metadata": {"ConfigurationRegion": cfg["region"], "ConfigurationProject": project},
             "Resources": resources, "Outputs": {"ApiUrl": {"Value": att("HttpApi", "ApiEndpoint")},
-                                                "GatewayRoleArn": {"Value": att("GatewayRole")}}}
+                                                "GatewayRoleArn": {"Value": att("GatewayRole")},
+                                                "KeyLedgerName": {"Value": ref("KeyLedger")}}}
 
 
 def yaml_template(config):
@@ -439,7 +451,7 @@ class TemplateDumper(yaml.SafeDumper):
 
 def inventory(template):
     result = ["# CloudFormation リソース一覧", "", "サンプル設定の生成済みテンプレートから作成。", "",
-              "| 論理名 | AWS リソース型 | 役割 | 所有と増設時の挙動 |", "| --- | --- | --- | --- |"]
+              "| 論理名 | AWS リソース型 | 役割 | 所有・増設・削除 |", "| --- | --- | --- | --- |"]
     for name, resource in sorted(template["Resources"].items()):
         if name.startswith("Department"):
             behavior = "作成。部署ごとに追加"
@@ -449,6 +461,7 @@ def inventory(template):
             behavior = "作成。増設で設定・参照を更新"
         else:
             behavior = "作成。増設でも共有"
+        behavior += "。削除時はキー台帳を保持" if resource.get("DeletionPolicy") == "Retain" else "。削除対象"
         tick = chr(96)
         result.append(f"| {tick}{name}{tick} | {tick}{resource['Type']}{tick} | "
                       f"{resource['Metadata']['Purpose']} | {behavior} |")
@@ -471,6 +484,8 @@ def main():
         out.mkdir(exist_ok=True)
         path = out / "template.yaml"
         path.write_text(yaml_template(cfg), encoding="utf-8")
+        (out / "deployment.json").write_text(dump({"project": cfg["project"], "region": cfg["region"]}),
+                                            encoding="utf-8")
         print(path.relative_to(ROOT))
         if args.inventory:
             generated = yaml.safe_load(path.read_text(encoding="utf-8"))

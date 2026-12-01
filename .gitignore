@@ -27,6 +27,7 @@ keys/
 /out/
 /artifacts/
 /cdk.out/
+/cdk.context.json
 *.zip
 .venv/
 __pycache__/
