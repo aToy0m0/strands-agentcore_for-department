@@ -243,28 +243,9 @@ Invoke-DeploymentAws $readProfile @('bedrock-agentcore-control','list-gateway-ta
 
 ## 業務システムの接続
 
-### システム別キーの管理
+キーの発行と更新は[システム別キーの運用](key-operations.md)、リクエスト・応答・再試行判断とPleasanter／Pythonの例は[部署Runtimeの呼び出しAPI](invoke-api.md)を参照してください。
 
-既定ではスタックがキー台帳 `KeyLedger` を作ります。`existingKeyLedgerName` を指定した場合は既存台帳を参照します。システム別キーの発行、許可部署、期限、失効、配布はキー管理者が担当します。キー管理経路から業務システムのシークレット保管先へ渡し、キーをソース、設定例、CLI 引数、ログに入れないでください。ツール署名用の部署別 KMS 鍵はスタックが管理します。
-
-キーは `kid.secret` です。`kid` は暗号学的乱数 16 バイト、`secret` は暗号学的乱数 32 バイトをパディングなしの Base64url にしたものです。管理側が登録するキー行の契約は次のとおりです。台帳にはシークレット本文を保存せず、キー管理権限は `KEY#` の行に限定します。[認証実装](../app/handlers.py)
-
-| 属性 | DynamoDB 型と値 |
-| --- | --- |
-| `pk` | S。 `KEY#<kid>` |
-| `systemId` | S。英数字と `_`、`-` で 1～64 文字の安定した ID |
-| `departments` | SS。許可する部署 ID の集合 |
-| `digest` | S。Base64url を復号した 32 バイトの SHA-256、小文字の 16 進文字列 |
-| `expiresAt` | N。認証の有効期限、UTC の Unix 秒 |
-| `revoked` | BOOL。有効なキーは `false`。失効時に条件付き更新で `true` にする |
-
-台帳の TTL 属性 `deleteAfter` はツール証明の短寿命 nonce 行に使います。システム別キーの認証期限は `expiresAt` で判定します。
-
-ローテーションでは同じ `systemId` で新しいキーを発行し、保護された経路で配布して切り替えた後、旧キーを失効させます。オーソライザーはキャッシュなしでキー行を強整合読み取りします。失効は次の認証判定から反映されます。
-
-### 同期呼び出しと会話継続
-
-`ApiUrl` の `POST /v1/departments/{departmentId}/invoke` に `Content-Type: application/json` と `X-Department-Key` を付けます。本文全体は UTF-8 で 32 KiB 以下です。初回は `prompt` のみ、継続時はその応答の `conversationId` を同じ `systemId` と部署で送ります。会話 ID は 32 桁の小文字 16 進数です。
+デプロイ後にPowerShellで疎通する場合は、専用キーと合成データを用意してから実行します。初回応答の会話IDを同じシステムと部署の継続リクエストに渡します。
 
 ```powershell
 # $departmentKey は呼び出し元の保護された設定から取得済みとする。
@@ -279,24 +260,7 @@ $next = Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 
 $next | Select-Object requestId, conversationId
 ```
 
-`200` の応答は `result.answer`、`conversationId`、`requestId` を含みます。認可後に呼び出し Lambda が部署 Runtime の `DEFAULT` を直接起動し、同じ HTTP リクエストで最終結果を返します。Runtime のアプリ処理予算は最大 23 秒、呼び出し Lambda は 28 秒、HTTP API の統合は 30 秒です。
-
-DynamoDB には成功したターンを 7 日間保存し、継続時は有効な直近最大 6 ターンを参照します。各ターンの `expiresAt` 到達時点でアプリが参照対象から外し、DynamoDB の物理削除はその後に行われます。最新ターンの期限を過ぎた会話を続ける場合は `404` になり、新しい会話を開始できます。別の部署または `systemId` に同じ会話 ID を渡しても元の履歴は開けません。[DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)
-
-疎通では専用キーと合成データを使い、許可された部署での新規・継続、許可されていない部署での `403`、キーなし・無効・失効キーの拒否を確認します。入口の拒否の HTTP ステータスは、ヘッダー欠落時の `401` または認可拒否時の `403` です。無効キーや部署拒否で Runtime 起動ログが出ないことも確認します。直接起動の拒否など、詳細は[実環境の検証項目](#実環境の検証項目)を参照してください。
-
-### 失敗時の切り分け
-
-| 応答 | 確認と対処 |
-| --- | --- |
-| `400 INVALID_REQUEST` | JSON、サイズ、`prompt`、会話 ID の形式を修正する |
-| `401` / `403` | ヘッダー、キー期限・失効、部署の許可とデプロイ済み部署 ID を確認する |
-| `404 CONVERSATION_NOT_FOUND` | 会話 ID、部署、`systemId`、有効期限を確認し、継続できない場合は新規会話を開始する |
-| `409` | 同じ会話への並行送信を止め、先行処理の完了を確認してから、必要なターンだけ手動で送る |
-| `503 INVOCATION_PAUSED` | 計画停止の解除後に手動で再実行する |
-| `502` / `504`、クライアント側タイムアウト | リクエスト ID と時刻から起動・保存状況を確認して、結果が不明なら重複ターンの可能性を判断してから手動で再実行する |
-
-API Gateway のアクセスログ、呼び出し Lambda、対象 Runtime の順に `requestId` を確認します。Runtime の `stage` から履歴読み取り、KB 検索、S3、ツール、推論、履歴保存を切り分けます。必要に応じて Gateway ターゲット側のログも確認します。本文やキー、署名ヘッダーを調査ログへ追加しないでください。タイムアウト時に保存済みか判断できないことがあり、同じ本文の再送で同一処理になる保証はありません。クライアントは自動再送を無効にし、`200` の応答を受け取った時点で会話 ID を保存します。
+<a id="department-and-tool-changes"></a>
 
 ## 部署・ターゲット・鍵の変更
 
