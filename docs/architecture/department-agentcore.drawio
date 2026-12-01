@@ -5,7 +5,7 @@
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-        <mxCell id="title" value="ドラフト｜部署用 AgentCore Runtime の同期起動" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=24;fontStyle=1;" vertex="1" parent="1">
+        <mxCell id="title" value="部署用 AgentCore Runtime の同期起動｜AWS 配備前" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=24;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="24" y="16" width="1071" height="36" />
         </mxCell>
         <mxCell id="cloud" value="" style="rounded=0;fillColor=none;strokeColor=#637381;strokeWidth=1.25;container=1;collapsible=0;dashed=0;" vertex="1" parent="1">
@@ -20,7 +20,7 @@
         <mxCell id="client" value="&lt;b&gt;システム起動の窓口&lt;/b&gt;&lt;br&gt;プリザンターの&lt;br&gt;サーバスクリプト、Python" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=#486581;strokeWidth=1.3;fillColor=#EDF4FA;fontFamily=Arial;fontColor=#232F3E;fontSize=13;spacing=8;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="24" y="283" width="172" height="102" />
         </mxCell>
-        <mxCell id="contract" value="同じリクエストで&lt;br&gt;実行結果を受け取る" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
+        <mxCell id="contract" value="同じリクエストで&lt;br&gt;実行結果と会話 ID を受け取る" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="24" y="400" width="172" height="49" />
         </mxCell>
         <mxCell id="api" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.api_gateway;fillColor=#E7157B;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="1">
@@ -63,10 +63,10 @@
           <mxGeometry as="geometry" x="948" y="310" width="48" height="48" />
         </mxCell>
         <mxCell id="runtime-label" value="AgentCore Runtime" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="861.0" y="361" width="222" height="34" />
+          <mxGeometry as="geometry" x="852.0" y="361" width="240" height="34" />
         </mxCell>
-        <mxCell id="runtime-detail" value="営業部・サポート部・システム部&lt;br&gt;選択された部署の Runtime" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="861.0" y="398" width="222" height="45" />
+        <mxCell id="runtime-detail" value="営業部・サポート部・システム部&lt;br&gt;起動は呼び出し Lambda のロールに限定" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="852.0" y="398" width="240" height="45" />
         </mxCell>
         <mxCell id="request" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=1;exitY=0.5;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;startArrow=block;startFill=1;startSize=7;" edge="1" parent="1" source="client" target="api">
           <mxGeometry as="geometry" relative="1" />
@@ -87,7 +87,7 @@
         <mxCell id="check-key" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=1;exitY=0.5;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;" edge="1" parent="1" source="auth" target="keys">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="check-key-text" value="KEY# のみ読み取り" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="check-key-text" value="KEY# のみ強整合読み取り" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="580" y="127" width="187" height="22" />
         </mxCell>
         <mxCell id="accepted" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=1;exitY=0.5;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;startArrow=block;startFill=1;startSize=7;" edge="1" parent="1" source="api" target="invoke-lambda">
@@ -110,7 +110,7 @@
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-        <mxCell id="title" value="ドラフト｜部署権限・データ・共有ツール" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=24;fontStyle=1;" vertex="1" parent="1">
+        <mxCell id="title" value="部署権限・データ・共有ツール｜AWS 配備前" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=24;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="24" y="16" width="1268" height="36" />
         </mxCell>
         <mxCell id="cloud" value="" style="rounded=0;fillColor=none;strokeColor=#637381;strokeWidth=1.25;container=1;collapsible=0;dashed=0;" vertex="1" parent="1">
@@ -137,7 +137,7 @@
         <mxCell id="stack-group-icon" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.cloudformation;fillColor=#E7157B;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="stack">
           <mxGeometry as="geometry" x="0" y="0" width="32" height="32" />
         </mxCell>
-        <mxCell id="stack-heading" value="CloudFormation 管理予定" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=13;fontStyle=1;" vertex="1" parent="stack">
+        <mxCell id="stack-heading" value="CloudFormation 管理対象" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=13;fontStyle=1;" vertex="1" parent="stack">
           <mxGeometry as="geometry" x="42" y="4" width="1160" height="25" />
         </mxCell>
         <mxCell id="s3" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;fillColor=#3F8624;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="1">
@@ -203,22 +203,22 @@
         <mxCell id="nonce-detail" value="概要と同じ認証用台帳&lt;br&gt;用途別の IAM 条件" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="1110.0" y="664" width="152" height="45" />
         </mxCell>
-        <mxCell id="mount" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=0.3;exitY=0;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;" edge="1" parent="1" source="runtime" target="s3">
+        <mxCell id="mount" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=0.5;exitY=0;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;" edge="1" parent="1" source="runtime" target="s3">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
-              <mxPoint x="305.4" y="337" />
+              <mxPoint x="315" y="337" />
               <mxPoint x="426" y="337" />
               <mxPoint x="426" y="190" />
             </Array>
           </mxGeometry>
         </mxCell>
         <mxCell id="mount-text" value="自部署プレフィックスを&lt;br&gt;読み取りマウント" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=11;fontStyle=0;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="277" y="293" width="145" height="40" />
+          <mxGeometry as="geometry" x="278" y="279" width="145" height="40" />
         </mxCell>
-        <mxCell id="retrieve" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=0.7;exitY=0;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;" edge="1" parent="1" source="runtime" target="kb">
+        <mxCell id="retrieve" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=0.78;exitY=0;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;" edge="1" parent="1" source="runtime" target="kb">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
-              <mxPoint x="324.6" y="369" />
+              <mxPoint x="328.44" y="369" />
               <mxPoint x="882" y="369" />
               <mxPoint x="882" y="190" />
             </Array>
@@ -277,7 +277,7 @@
         <mxCell id="conversation-history-label" value="Amazon DynamoDB" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="234.0" y="699" width="162" height="34" />
         </mxCell>
-        <mxCell id="conversation-history-detail" value="会話履歴用テーブル（3部署で共有）&lt;br&gt;呼び出し元・部署・会話ごとに分離&lt;br&gt;7日で参照対象外（DynamoDB TTL）" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
+        <mxCell id="conversation-history-detail" value="会話履歴用テーブル（3部署で共有）&lt;br&gt;呼び出し元・部署・会話ごとに分離&lt;br&gt;7日で参照対象外・TTLで後日削除" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="187" y="733" width="256" height="61" />
         </mxCell>
         <mxCell id="read-write-history" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=0;exitY=0.25;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;startArrow=block;startFill=1;startSize=7;" edge="1" parent="1" source="runtime" target="conversation-history">
@@ -290,6 +290,27 @@
         </mxCell>
         <mxCell id="history-text" value="同じ会話 ID で&lt;br&gt;会話履歴を読み書き" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="125" y="625" width="150" height="40" />
+        </mxCell>
+        <mxCell id="model" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.bedrock;fillColor=#01A88D;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="155" y="166" width="48" height="48" />
+        </mxCell>
+        <mxCell id="model-label" value="Amazon Bedrock" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="94.0" y="217" width="170" height="34" />
+        </mxCell>
+        <mxCell id="model-detail" value="設定した基盤モデルで推論" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="94.0" y="254" width="170" height="45" />
+        </mxCell>
+        <mxCell id="inference" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=0.22;exitY=0;exitPerimeter=0;entryX=1;entryY=0.5;entryPerimeter=0;startArrow=block;startFill=1;startSize=7;" edge="1" parent="1" source="runtime" target="model">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="301.56" y="331" />
+              <mxPoint x="273" y="331" />
+              <mxPoint x="273" y="190" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="inference-text" value="Converse" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="287" y="234" width="78" height="22" />
         </mxCell>
       </root>
     </mxGraphModel>
