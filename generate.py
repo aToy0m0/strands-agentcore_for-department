@@ -51,24 +51,32 @@ def logical(value):
     return "".join(part.capitalize() for part in value.split("-"))
 
 
+def validate_zip(asset, name):
+    fields(asset, ("bucket", "key", "version"))
+    check(matches(asset["bucket"], BUCKET) and matches(asset["key"], r"[A-Za-z0-9][A-Za-z0-9._/-]{0,500}\.zip")
+          and not any(part in {"", ".", ".."} for part in asset["key"].split("/"))
+          and matches(asset["version"], r"[A-Za-z0-9._+/=\-]{1,1024}")
+          and asset["version"].lower() not in {"null", "none"}, f"{name}: expected versioned S3 ZIP")
+
+
 def validate(cfg):
     fields(cfg, ("project", "region", "model", "lambda", "runtime", "departments"),
-           ("mcpTargets", "acceptingRequests"))
+           ("mcpTargets", "acceptingRequests", "environment", "allowSharedVerificationData", "existingKeyLedgerName"))
     check(matches(cfg["project"], NAME) and len(cfg["project"]) <= 24, "invalid project")
     check(cfg["model"] == MODEL and isinstance(cfg["region"], str) and cfg["region"] in REGIONS,
           "unsupported combination of V2 region and in-region model")
     check(type(cfg.get("acceptingRequests", True)) is bool, "acceptingRequests must be boolean")
-    asset = cfg["lambda"]
-    fields(asset, ("bucket", "key", "version"))
-    check(matches(asset["bucket"], BUCKET) and matches(asset["key"], r"[A-Za-z0-9][A-Za-z0-9._/-]{0,500}\.zip")
-          and not any(p in {"", ".", ".."} for p in asset["key"].split("/"))
-          and isinstance(asset["version"], str) and 0 < len(asset["version"]) <= 1024
-          and asset["version"].lower() != "null", "expected versioned Lambda ZIP")
-    image = cfg["runtime"]
-    fields(image, ("repository", "digest"))
-    check(matches(image["repository"], r"[a-z0-9]+(?:[._/-][a-z0-9]+)*")
-          and 2 <= len(image["repository"]) <= 200
-          and matches(image["digest"], r"sha256:[a-f0-9]{64}"), "expected immutable ECR image digest")
+    if "existingKeyLedgerName" in cfg:
+        check(matches(cfg["existingKeyLedgerName"], r"[a-zA-Z0-9_.-]{3,255}"), "invalid existingKeyLedgerName")
+    environment = cfg.get("environment", "production")
+    share = cfg.get("allowSharedVerificationData", False)
+    check(environment in ("production", "verification"), "invalid environment")
+    check(type(share) is bool and (not share or environment == "verification"),
+          "allowSharedVerificationData requires environment=verification")
+    for artifact in ("lambda", "runtime"):
+        validate_zip(cfg[artifact], artifact)
+    check(cfg["lambda"]["bucket"] == cfg["runtime"]["bucket"], "use the same distribution bucket for both ZIPs")
+    check(cfg["lambda"]["key"] != cfg["runtime"]["key"], "Lambda and Runtime ZIP keys must differ")
     departments = cfg["departments"]
     check(type(departments) is dict and 1 <= len(departments) <= 10, "configure 1 to 10 departments")
     buckets, kbs = [], set()
@@ -81,10 +89,13 @@ def validate(cfg):
         bucket, prefix, kb = item["bucket"], item["prefix"], item["kb"]
         check(matches(bucket, BUCKET) and matches(prefix, r"(?:[A-Za-z0-9][A-Za-z0-9._-]*/)+")
               and len(prefix) <= 1024, f"{dep}: invalid bucket or fixed prefix")
-        check(not any(bucket == b and (prefix.startswith(p) or p.startswith(prefix)) for b, p in buckets),
+        check(not any(bucket == b and (prefix.startswith(p) or p.startswith(prefix))
+                      and not (share and prefix == p) for b, p in buckets),
               f"{dep}: overlapping S3 prefix")
+        check(not any(bucket == cfg[artifact]["bucket"] and cfg[artifact]["key"].startswith(prefix)
+                      for artifact in ("lambda", "runtime")), f"{dep}: distribution ZIP is within the data prefix")
         buckets.append((bucket, prefix))
-        check(matches(kb, r"[a-zA-Z0-9]{10}") and kb not in kbs, f"{dep}: expected distinct KB ID")
+        check(matches(kb, r"[a-zA-Z0-9]{10}") and (share or kb not in kbs), f"{dep}: expected distinct KB ID")
         kbs.add(kb)
         if "documentKeyId" in item:
             check(matches(item["documentKeyId"], r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"),
@@ -215,10 +226,15 @@ def stack(cfg):
              "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": True},
              "KeySchema": schema(("pk", "HASH"))}
     pk = [{"AttributeName": "pk", "AttributeType": "S"}]
-    add("KeyLedger", "AWS::DynamoDB::Table", "システムキー・認可と短寿命nonce", {
-        **table, "AttributeDefinitions": pk,
-        "TimeToLiveSpecification": {"AttributeName": "deleteAfter", "Enabled": True},
-    }, retain=True)
+    if "existingKeyLedgerName" in cfg:
+        ledger_name = cfg["existingKeyLedgerName"]
+        ledger_arn = arn("dynamodb:${AWS::Region}:${AWS::AccountId}:table/" + ledger_name)
+    else:
+        add("KeyLedger", "AWS::DynamoDB::Table", "システムキー・認可と短寿命nonce", {
+            **table, "AttributeDefinitions": pk,
+            "TimeToLiveSpecification": {"AttributeName": "deleteAfter", "Enabled": True},
+        }, retain=True)
+        ledger_name, ledger_arn = ref("KeyLedger"), att("KeyLedger")
     add("Conversations", "AWS::DynamoDB::Table", "Runtimeが保存・復元する会話ターン", {
         "BillingMode": "PAY_PER_REQUEST", "SSESpecification": {"SSEEnabled": True},
         "AttributeDefinitions": pk + [{"AttributeName": "sk", "AttributeType": "S"}],
@@ -227,7 +243,7 @@ def stack(cfg):
     })
 
     function("Authorizer", "app.handlers.authorize", "強整合のシステムキー認証",
-             [statement("dynamodb:GetItem", att("KeyLedger"), leading("KEY#*"))], {"KEY_TABLE": ref("KeyLedger")})
+             [statement("dynamodb:GetItem", ledger_arn, leading("KEY#*"))], {"KEY_TABLE": ledger_name})
     http_api("HttpApi", "$default", "業務システム用HTTP API")
     integration("HttpApi", "Invoke")
     add("HttpAuthorizer", "AWS::ApiGatewayV2::Authorizer", "キャッシュなしのREQUEST authorizer", {
@@ -268,6 +284,8 @@ def stack(cfg):
         "LogArnPrefix": arn(log_arn_prefix),
     })
 
+    code = cfg["runtime"]
+    code_object = arn("s3:::" + code["bucket"] + "/" + code["key"])
     keys, runtimes = {}, {}
     runtime_arns, ready = [], []
     for dep, item in departments.items():
@@ -298,20 +316,20 @@ def stack(cfg):
         data = [
             statement("s3:ListBucket", bucket, {"StringLike": {"s3:prefix": prefixes}}),
             statement("s3:GetObject", objects),
-            {"Effect": "Deny", "Action": "s3:*", "NotResource": [bucket, objects]},
+            {"Effect": "Deny", "Action": "s3:*", "NotResource": [bucket, objects, code_object]},
             statement("s3:ListBucket", bucket, {"StringNotLike": {"s3:prefix": prefixes}}, "Deny"),
             {"Effect": "Deny", "NotAction": ["s3:GetObject", "s3:ListBucket"], "Resource": [bucket, objects]},
+            statement("s3:GetObjectVersion", code_object, {"StringEquals": {"s3:VersionId": code["version"]}}),
+            statement("s3:GetObjectVersion", code_object, {"StringNotEquals": {"s3:VersionId": code["version"]}}, "Deny"),
+            {"Effect": "Deny", "NotAction": "s3:GetObjectVersion", "Resource": code_object},
             statement("bedrock:Retrieve", arn("bedrock:" + account_region + "knowledge-base/" + item["kb"])),
             statement("bedrock:InvokeModel", arn("bedrock:${AWS::Region}::foundation-model/" + cfg["model"])),
         ]
         if "documentKeyId" in item:
             data.append(statement("kms:Decrypt", arn("kms:" + account_region + "key/" + item["documentKeyId"]),
                                   {"StringEquals": {"kms:ViaService": sub("s3.${AWS::Region}.${AWS::URLSuffix}")}}))
-        repo = cfg["runtime"]["repository"]
         role(executor, "bedrock-agentcore.amazonaws.com", [
-            *data, statement("ecr:GetAuthorizationToken", "*"),
-            statement(["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"],
-                      arn("ecr:" + account_region + "repository/" + repo)),
+            *data,
             statement(["logs:CreateLogGroup", "logs:DescribeLogStreams"], arn(log_arn_prefix + name + "-*")),
             statement(["logs:CreateLogStream", "logs:PutLogEvents"], arn(log_arn_prefix + name + "-*:log-stream:*")),
             statement("logs:DescribeLogGroups", "*"),
@@ -327,12 +345,13 @@ def stack(cfg):
         }
         if "contextFile" in item:
             variables["CONTEXT_FILE"] = "/mnt/department/" + item["contextFile"]
-        image_uri = sub("${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/" + repo + "@"
-                        + cfg["runtime"]["digest"])
         add(runtime, "AWS::BedrockAgentCore::Runtime", f"{dep} 部署のV2 Runtime", {
             "AgentRuntimeName": name, "RoleArn": att(executor), "PlatformVersion": "V2",
             "NetworkConfiguration": {"NetworkMode": "PUBLIC"}, "ProtocolConfiguration": "HTTP",
-            "AgentRuntimeArtifact": {"ContainerConfiguration": {"ContainerUri": image_uri}},
+            "AgentRuntimeArtifact": {"CodeConfiguration": {
+                "Code": {"S3": {"Bucket": code["bucket"], "Prefix": code["key"], "VersionId": code["version"]}},
+                "Runtime": "PYTHON_3_12", "EntryPoint": ["runtime_main.py"],
+            }},
             "EnvironmentVariables": variables, "FilesystemConfigurations": [{"S3BucketMount": {
                 "Bucket": item["bucket"], "Prefix": item["prefix"], "MountPath": "/mnt/department",
             }}],
@@ -383,11 +402,11 @@ def stack(cfg):
 
     def tool_access(allowed):
         return [statement("kms:VerifyMac", [att(k) for dep in allowed for k in keys[dep].values()]),
-                statement("dynamodb:PutItem", att("KeyLedger"), leading("NONCE#*"))]
+                statement("dynamodb:PutItem", ledger_arn, leading("NONCE#*"))]
 
     def tool_env(target, allowed):
         keys_json = {dep: {gen: "${" + k + "}" for gen, k in keys[dep].items()} for dep in allowed}
-        return {"KEY_TABLE": ref("KeyLedger"), "GATEWAY_ID": att("Gateway", "GatewayIdentifier"),
+        return {"KEY_TABLE": ledger_name, "GATEWAY_ID": att("Gateway", "GatewayIdentifier"),
                 "VERIFY_KEYS": sub(dump(keys_json), **{k: att(k) for dep in allowed for k in keys[dep].values()}),
                 "ALLOWED_DEPARTMENTS": dump(allowed), "TARGET_NAME": target,
                 "LABELS": dump({dep: departments[dep]["label"] for dep in allowed})}
@@ -434,10 +453,12 @@ def stack(cfg):
                                                "InvokeHttpPermission", *ready]
 
     return {"AWSTemplateFormatVersion": "2010-09-09", "Description": "Department AgentCore Runtime",
-            "Metadata": {"ConfigurationRegion": cfg["region"], "ConfigurationProject": project},
+            "Metadata": {"ConfigurationRegion": cfg["region"], "ConfigurationProject": project,
+                         "ConfigurationEnvironment": cfg.get("environment", "production"),
+                         "SharedVerificationData": cfg.get("allowSharedVerificationData", False)},
             "Resources": resources, "Outputs": {"ApiUrl": {"Value": att("HttpApi", "ApiEndpoint")},
                                                 "GatewayRoleArn": {"Value": att("GatewayRole")},
-                                                "KeyLedgerName": {"Value": ref("KeyLedger")}}}
+                                                "KeyLedgerName": {"Value": ledger_name}}}
 
 
 def yaml_template(config):
@@ -447,6 +468,14 @@ def yaml_template(config):
 class TemplateDumper(yaml.SafeDumper):
     def ignore_aliases(self, _data):
         return True
+
+
+def represent_mapping(dumper, value):
+    inline = len(value) == 1 and next(iter(value)) in {"Ref", "Fn::GetAtt"}
+    return dumper.represent_mapping("tag:yaml.org,2002:map", value, flow_style=inline)
+
+
+TemplateDumper.add_representer(dict, represent_mapping)
 
 
 def inventory(template):
@@ -466,10 +495,12 @@ def inventory(template):
         result.append(f"| {tick}{name}{tick} | {tick}{resource['Type']}{tick} | "
                       f"{resource['Metadata']['Purpose']} | {behavior} |")
     for resource, purpose in (("S3バケット／プレフィックス", "部署資料"), ("Bedrock Knowledge Base", "部署検索"),
-                              ("ECRリポジトリ／ダイジェスト", "Runtimeアセット"),
-                              ("S3バケット／ZIP ObjectVersion", "Lambdaアセット"),
+                              ("配布用S3／Runtime ZIPのキー・VersionId", "部署共通CodeZip"),
+                              ("配布用S3／Lambda ZIPのキー・VersionId", "Lambdaアセット"),
                               ("S3暗号化用KMSキー（任意）", "資料の復号")):
         result.append(f"| — | {resource} | {purpose} | 既存参照 |")
+    result += ["", "`existingKeyLedgerName` を指定した構成ではキー台帳を既存参照に切り替える。",
+               "CloudFormationの `KeyLedger` は生成されず、`KeyLedgerName` 出力は参照先の名前になる。"]
     return "\n".join(result) + "\n"
 
 

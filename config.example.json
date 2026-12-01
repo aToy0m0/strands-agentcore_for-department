@@ -1,5 +1,7 @@
 {
   "project": "department-agent",
+  "environment": "production",
+  "allowSharedVerificationData": false,
   "region": "us-east-1",
   "model": "amazon.nova-lite-v1:0",
   "lambda": {
@@ -8,8 +10,9 @@
     "version": "EXAMPLE_OBJECT_VERSION"
   },
   "runtime": {
-    "repository": "department-runtime",
-    "digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "bucket": "example-department-artifacts",
+    "key": "runtime/example.zip",
+    "version": "EXAMPLE_RUNTIME_VERSION"
   },
   "departments": {
     "sales": {"label": "営業部", "bucket": "example-department-data", "prefix": "sales/", "kb": "EXAMPLE001"},

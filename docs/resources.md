@@ -51,6 +51,9 @@
 | `ToolRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。増設で設定・参照を更新。削除対象 |
 | — | S3バケット／プレフィックス | 部署資料 | 既存参照 |
 | — | Bedrock Knowledge Base | 部署検索 | 既存参照 |
-| — | ECRリポジトリ／ダイジェスト | Runtimeアセット | 既存参照 |
-| — | S3バケット／ZIP ObjectVersion | Lambdaアセット | 既存参照 |
+| — | 配布用S3／Runtime ZIPのキー・VersionId | 部署共通CodeZip | 既存参照 |
+| — | 配布用S3／Lambda ZIPのキー・VersionId | Lambdaアセット | 既存参照 |
 | — | S3暗号化用KMSキー（任意） | 資料の復号 | 既存参照 |
+
+`existingKeyLedgerName` を指定した構成ではキー台帳を既存参照に切り替える。
+CloudFormationの `KeyLedger` は生成されず、`KeyLedgerName` 出力は参照先の名前になる。
