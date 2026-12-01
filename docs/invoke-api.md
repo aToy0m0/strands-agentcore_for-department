@@ -154,6 +154,49 @@ def invoke_department(api_url, department_id, department_key, prompt, conversati
     return response.status_code, data, response.headers.get("x-request-id")
 ```
 
+## Runtimeの起動と内部処理
+
+呼び出しLambdaは対象部署の `DEFAULT` エンドポイントを同期で呼びます。新規会話では会話IDを採番し、部署ID、認証済み `systemId`、会話IDからRuntimeのセッションIDを導出します。同じ会話のセッションが稼働中なら、その実行環境を再利用します。 [AWSのセッション仕様](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-sessions.html)
+
+```mermaid
+sequenceDiagram
+    participant L as 呼び出しLambda
+    participant A as AgentCore Runtime V2
+    participant P as 部署のPythonアプリ
+    participant D as DynamoDB 会話履歴
+    participant K as 部署のKnowledge Base
+    participant G as 共有AgentCore Gateway
+    participant M as Bedrockモデル
+
+    L->>L: 部署・systemId・会話IDからセッションIDを導出
+    L->>A: InvokeAgentRuntime（DEFAULT）
+    alt セッションが稼働中
+        A->>P: 既存の実行環境に POST /invocations
+    else 新規セッションまたは実行環境が終了済み
+        A->>A: microVMを起動し、部署用S3をマウント
+        A->>P: CodeZipのPythonを起動し、POST /invocations
+    end
+    opt 会話の続き
+        P->>D: 有効な直近最大6ターンを取得
+        D-->>P: 質問と回答の履歴
+    end
+    P->>K: 質問に関連する資料を最大3件検索
+    K-->>P: 資料の抜粋
+    opt 参照ファイルを設定済み
+        P->>P: マウントしたS3から指定ファイルを読む
+    end
+    P->>G: 部署のHMAC証明を付けてツールを呼ぶ
+    G-->>P: ツールLambdaの結果
+    P->>M: 質問・履歴・資料・ツール結果で推論（Converse）
+    M-->>P: 回答
+    P->>D: 質問と回答を1ターンとして保存（7日間）
+    D-->>P: 保存成功
+    P-->>A: 回答を返す
+    A-->>L: 同期応答
+```
+
+Pythonアプリが履歴・資料・ツール結果を先に集め、Bedrockモデルを1回呼びます。履歴の保存に成功した後で回答を返します。microVMが立ち上がり直しても、同じ `systemId` と部署から同じ `conversationId` を送れば、DynamoDBに有効な履歴がある限り会話を続けられます。呼び出しLambdaは回答、`conversationId`、`requestId` を元のHTTPリクエストの応答として返します。 [Runtime実装](../app/runtime.py) [呼び出しLambda実装](../app/handlers.py)
+
 ## Runtime内部のツール認可
 
 APIに渡すシステムキーは入口で使います。共有AgentCore Gatewayの先では、ツールLambdaがKMS HMACで部署ごとの証明を検証します。Gatewayがターゲットを呼ぶときはGatewayのサービスロールを使うため、元Runtimeの部署を判定する根拠としてアプリケーション側が部署の証明を検証します。 [Gatewayターゲットの認証仕様](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-building-adding-targets-authorization.html)
