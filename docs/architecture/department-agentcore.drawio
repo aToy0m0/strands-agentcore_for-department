@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <mxfile host="Electron" version="32.6.10">
   <diagram id="overview" name="部署 Runtime の同期起動">
-    <mxGraphModel dx="1135" dy="530" grid="1" gridSize="10" page="1" pageScale="1" pageWidth="1135" pageHeight="530" math="0" shadow="0">
+    <mxGraphModel dx="1135" dy="692" grid="1" gridSize="10" page="1" pageScale="1" pageWidth="1135" pageHeight="692" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -9,7 +9,7 @@
           <mxGeometry as="geometry" x="24" y="16" width="1071" height="36" />
         </mxCell>
         <mxCell id="cloud" value="" style="rounded=0;fillColor=none;strokeColor=#637381;strokeWidth=1.25;container=1;collapsible=0;dashed=0;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="256" y="71" width="849" height="427" />
+          <mxGeometry as="geometry" x="256" y="71" width="849" height="596" />
         </mxCell>
         <mxCell id="cloud-group-icon" value="" style="shape=image;verticalLabelPosition=bottom;verticalAlign=top;aspect=fixed;imageAspect=0;image=data:image/svg+xml,%3Csvg%20width%3D%2240px%22%20height%3D%2240px%22%20viewBox%3D%220%200%2040%2040%22%20version%3D%221.1%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20xmlns%3Axlink%3D%22http%3A%2F%2Fwww.w3.org%2F1999%2Fxlink%22%3E%0A%20%20%20%20%3Ctitle%3EIcon-Architecture-Group%2F32%2FAWS-Cloud_32%3C%2Ftitle%3E%0A%20%20%20%20%3Cg%20id%3D%22Icon-Architecture-Group%2F32%2FAWS-Cloud_32%22%20stroke%3D%22none%22%20stroke-width%3D%221%22%20fill%3D%22none%22%20fill-rule%3D%22evenodd%22%3E%0A%20%20%20%20%20%20%20%20%3Crect%20id%3D%22Rectangle%22%20fill%3D%22%23242F3E%22%20x%3D%220%22%20y%3D%220%22%20width%3D%2240%22%20height%3D%2240%22%3E%3C%2Frect%3E%0A%20%20%20%20%20%20%20%20%3Cpath%20d%3D%22M28.993%2C27.9952689%20L11.487%2C27.9762689%20C9.121%2C27.9742689%207.154%2C26.1292689%207.012%2C23.7752689%20C7.004%2C23.6522689%207%2C23.5262689%207%2C23.3972689%20C7%2C20.2992689%209.091%2C19.2872689%2010.337%2C18.9592689%20C10.577%2C18.8962689%2010.735%2C18.6662689%2010.707%2C18.4192689%20C10.676%2C18.1492689%2010.659%2C17.8752689%2010.659%2C17.5962689%20C10.659%2C15.1322689%2012.308%2C12.4822689%2014.415%2C11.5632689%20C15.359%2C11.1502689%2016.232%2C10.9862689%2017.023%2C10.9862689%20C19.276%2C10.9862689%2020.867%2C12.3152689%2021.561%2C13.0332689%20C22.329%2C13.8262689%2022.927%2C14.8382689%2023.34%2C16.0422689%20C23.4%2C16.2192689%2023.555%2C16.3472689%2023.74%2C16.3742689%20C23.918%2C16.4012689%2024.109%2C16.3232689%2024.219%2C16.1712689%20C24.807%2C15.3502689%2025.766%2C14.9822689%2026.659%2C15.2392689%20C27.782%2C15.5602689%2028.516%2C16.7272689%2028.62%2C18.3072689%20C28.578%2C18.5762689%2028.759%2C18.8292689%2029.027%2C18.8772689%20C30.222%2C19.0892689%2033%2C19.9572689%2033%2C23.4402689%20C33%2C27.5892689%2029.114%2C27.9822689%2028.993%2C27.9952689%20M29.594%2C17.9742689%20C29.379%2C16.0672689%2028.4%2C14.6962689%2026.934%2C14.2782689%20C25.899%2C13.9822689%2024.811%2C14.2452689%2023.989%2C14.9502689%20C23.553%2C13.9362689%2022.979%2C13.0602689%2022.28%2C12.3382689%20C20.023%2C10.0052689%2016.933%2C9.37226889%2014.014%2C10.6462689%20C11.531%2C11.7302689%209.659%2C14.7182689%209.659%2C17.5962689%20C9.659%2C17.7702689%209.665%2C17.9432689%209.676%2C18.1142689%20C8.319%2C18.5732689%206%2C19.8752689%206%2C23.3972689%20C6%2C23.5492689%206.004%2C23.6962689%206.014%2C23.8382689%20C6.188%2C26.7162689%208.593%2C28.9732689%2011.486%2C28.9762689%20L29.034%2C28.9932689%20C29.084%2C28.9892689%2034%2C28.5192689%2034%2C23.4402689%20C34%2C19.5022689%2031.003%2C18.3142689%2029.594%2C17.9742689%22%20id%3D%22Fill-1%22%20fill%3D%22%23FFFFFF%22%3E%3C%2Fpath%3E%0A%20%20%20%20%3C%2Fg%3E%0A%3C%2Fsvg%3E;" vertex="1" parent="cloud">
           <mxGeometry as="geometry" x="0" y="0" width="32" height="32" />
@@ -47,8 +47,8 @@
         <mxCell id="keys-label" value="Amazon DynamoDB" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="717.0" y="179" width="194" height="34" />
         </mxCell>
-        <mxCell id="keys-detail" value="認証・再送防止用テーブル&lt;br&gt;DynamoDB 全2テーブルのうち1つ" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="717.0" y="216" width="194" height="45" />
+        <mxCell id="keys-detail" value="キー台帳（DynamoDB 全2テーブルのうち1つ）&lt;br&gt;初回：スタックで作成し、削除・置換時は Retain&lt;br&gt;再配備：existingKeyLedgerName で既存参照" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="660" y="216" width="308" height="66" />
         </mxCell>
         <mxCell id="invoke-lambda" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda_function;fillColor=#ED7100;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="615" y="310" width="48" height="48" />
@@ -102,11 +102,35 @@
         <mxCell id="invoke-text" value="InvokeAgentRuntime&lt;br&gt;実行結果を受領" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="679" y="289" width="250" height="40" />
         </mxCell>
+        <mxCell id="deployment-assets" value="" style="rounded=0;fillColor=none;strokeColor=#647E79;strokeWidth=1.25;container=1;collapsible=0;dashed=1;" vertex="1" parent="cloud">
+          <mxGeometry as="geometry" x="205" y="420" width="623" height="157" />
+        </mxCell>
+        <mxCell id="deployment-assets-group-icon" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.documents;fillColor=#637381;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="deployment-assets">
+          <mxGeometry as="geometry" x="0" y="0" width="32" height="32" />
+        </mxCell>
+        <mxCell id="deployment-assets-heading" value="デプロイ時のコード配布元（CloudFormation スタック外）" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=13;fontStyle=1;" vertex="1" parent="deployment-assets">
+          <mxGeometry as="geometry" x="42" y="4" width="571" height="25" />
+        </mxCell>
+        <mxCell id="package-bucket" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;fillColor=#3F8624;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="deployment-assets">
+          <mxGeometry as="geometry" x="62" y="42" width="48" height="48" />
+        </mxCell>
+        <mxCell id="package-bucket-label" value="Amazon S3 配布バケット" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="deployment-assets">
+          <mxGeometry as="geometry" x="11" y="93" width="150" height="23" />
+        </mxCell>
+        <mxCell id="package-bucket-detail" value="バージョニング有効" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="deployment-assets">
+          <mxGeometry as="geometry" x="17" y="119" width="138" height="25" />
+        </mxCell>
+        <mxCell id="lambda-zip" value="&lt;b&gt;Lambda ZIP&lt;/b&gt;&lt;br&gt;S3 キーと VersionId を固定" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="deployment-assets">
+          <mxGeometry as="geometry" x="169" y="61" width="192" height="60" />
+        </mxCell>
+        <mxCell id="runtime-codezip" value="&lt;b&gt;Runtime CodeZip（Python 3.12）&lt;/b&gt;&lt;br&gt;S3 キーと VersionId を固定" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="deployment-assets">
+          <mxGeometry as="geometry" x="380" y="61" width="227" height="60" />
+        </mxCell>
       </root>
     </mxGraphModel>
   </diagram>
   <diagram id="runtime" name="部署権限・データ・共有ツール">
-    <mxGraphModel dx="1332" dy="860" grid="1" gridSize="10" page="1" pageScale="1" pageWidth="1332" pageHeight="860" math="0" shadow="0">
+    <mxGraphModel dx="1510" dy="860" grid="1" gridSize="10" page="1" pageScale="1" pageWidth="1510" pageHeight="860" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -114,13 +138,13 @@
           <mxGeometry as="geometry" x="24" y="16" width="1268" height="36" />
         </mxCell>
         <mxCell id="cloud" value="" style="rounded=0;fillColor=none;strokeColor=#637381;strokeWidth=1.25;container=1;collapsible=0;dashed=0;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="24" y="72" width="1278" height="756" />
+          <mxGeometry as="geometry" x="24" y="72" width="1454" height="756" />
         </mxCell>
         <mxCell id="cloud-group-icon" value="" style="shape=image;verticalLabelPosition=bottom;verticalAlign=top;aspect=fixed;imageAspect=0;image=data:image/svg+xml,%3Csvg%20width%3D%2240px%22%20height%3D%2240px%22%20viewBox%3D%220%200%2040%2040%22%20version%3D%221.1%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20xmlns%3Axlink%3D%22http%3A%2F%2Fwww.w3.org%2F1999%2Fxlink%22%3E%0A%20%20%20%20%3Ctitle%3EIcon-Architecture-Group%2F32%2FAWS-Cloud_32%3C%2Ftitle%3E%0A%20%20%20%20%3Cg%20id%3D%22Icon-Architecture-Group%2F32%2FAWS-Cloud_32%22%20stroke%3D%22none%22%20stroke-width%3D%221%22%20fill%3D%22none%22%20fill-rule%3D%22evenodd%22%3E%0A%20%20%20%20%20%20%20%20%3Crect%20id%3D%22Rectangle%22%20fill%3D%22%23242F3E%22%20x%3D%220%22%20y%3D%220%22%20width%3D%2240%22%20height%3D%2240%22%3E%3C%2Frect%3E%0A%20%20%20%20%20%20%20%20%3Cpath%20d%3D%22M28.993%2C27.9952689%20L11.487%2C27.9762689%20C9.121%2C27.9742689%207.154%2C26.1292689%207.012%2C23.7752689%20C7.004%2C23.6522689%207%2C23.5262689%207%2C23.3972689%20C7%2C20.2992689%209.091%2C19.2872689%2010.337%2C18.9592689%20C10.577%2C18.8962689%2010.735%2C18.6662689%2010.707%2C18.4192689%20C10.676%2C18.1492689%2010.659%2C17.8752689%2010.659%2C17.5962689%20C10.659%2C15.1322689%2012.308%2C12.4822689%2014.415%2C11.5632689%20C15.359%2C11.1502689%2016.232%2C10.9862689%2017.023%2C10.9862689%20C19.276%2C10.9862689%2020.867%2C12.3152689%2021.561%2C13.0332689%20C22.329%2C13.8262689%2022.927%2C14.8382689%2023.34%2C16.0422689%20C23.4%2C16.2192689%2023.555%2C16.3472689%2023.74%2C16.3742689%20C23.918%2C16.4012689%2024.109%2C16.3232689%2024.219%2C16.1712689%20C24.807%2C15.3502689%2025.766%2C14.9822689%2026.659%2C15.2392689%20C27.782%2C15.5602689%2028.516%2C16.7272689%2028.62%2C18.3072689%20C28.578%2C18.5762689%2028.759%2C18.8292689%2029.027%2C18.8772689%20C30.222%2C19.0892689%2033%2C19.9572689%2033%2C23.4402689%20C33%2C27.5892689%2029.114%2C27.9822689%2028.993%2C27.9952689%20M29.594%2C17.9742689%20C29.379%2C16.0672689%2028.4%2C14.6962689%2026.934%2C14.2782689%20C25.899%2C13.9822689%2024.811%2C14.2452689%2023.989%2C14.9502689%20C23.553%2C13.9362689%2022.979%2C13.0602689%2022.28%2C12.3382689%20C20.023%2C10.0052689%2016.933%2C9.37226889%2014.014%2C10.6462689%20C11.531%2C11.7302689%209.659%2C14.7182689%209.659%2C17.5962689%20C9.659%2C17.7702689%209.665%2C17.9432689%209.676%2C18.1142689%20C8.319%2C18.5732689%206%2C19.8752689%206%2C23.3972689%20C6%2C23.5492689%206.004%2C23.6962689%206.014%2C23.8382689%20C6.188%2C26.7162689%208.593%2C28.9732689%2011.486%2C28.9762689%20L29.034%2C28.9932689%20C29.084%2C28.9892689%2034%2C28.5192689%2034%2C23.4402689%20C34%2C19.5022689%2031.003%2C18.3142689%2029.594%2C17.9742689%22%20id%3D%22Fill-1%22%20fill%3D%22%23FFFFFF%22%3E%3C%2Fpath%3E%0A%20%20%20%20%3C%2Fg%3E%0A%3C%2Fsvg%3E;" vertex="1" parent="cloud">
           <mxGeometry as="geometry" x="0" y="0" width="32" height="32" />
         </mxCell>
         <mxCell id="cloud-heading" value="AWS Cloud" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=13;fontStyle=1;" vertex="1" parent="cloud">
-          <mxGeometry as="geometry" x="42" y="4" width="1226" height="25" />
+          <mxGeometry as="geometry" x="42" y="4" width="1402" height="25" />
         </mxCell>
         <mxCell id="referenced" value="" style="rounded=0;fillColor=none;strokeColor=#647E79;strokeWidth=1.25;container=1;collapsible=0;dashed=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="460" y="118" width="809" height="198" />
@@ -132,13 +156,13 @@
           <mxGeometry as="geometry" x="42" y="4" width="757" height="25" />
         </mxCell>
         <mxCell id="stack" value="" style="rounded=0;fillColor=none;strokeColor=#A04472;strokeWidth=1.25;container=1;collapsible=0;dashed=0;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="57" y="390" width="1212" height="414" />
+          <mxGeometry as="geometry" x="57" y="390" width="1118" height="414" />
         </mxCell>
         <mxCell id="stack-group-icon" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.cloudformation;fillColor=#E7157B;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="stack">
           <mxGeometry as="geometry" x="0" y="0" width="32" height="32" />
         </mxCell>
-        <mxCell id="stack-heading" value="CloudFormation 管理対象" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=13;fontStyle=1;" vertex="1" parent="stack">
-          <mxGeometry as="geometry" x="42" y="4" width="1160" height="25" />
+        <mxCell id="stack-heading" value="CloudFormation 共通管理対象" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=13;fontStyle=1;" vertex="1" parent="stack">
+          <mxGeometry as="geometry" x="42" y="4" width="1066" height="25" />
         </mxCell>
         <mxCell id="s3" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;fillColor=#3F8624;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="558" y="166" width="48" height="48" />
@@ -194,14 +218,14 @@
         <mxCell id="kms-detail" value="部署別 HMAC キー（計3つ）" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="528.0" y="664" width="202" height="45" />
         </mxCell>
-        <mxCell id="nonce" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.dynamodb;fillColor=#C925D1;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="1162" y="576" width="48" height="48" />
+        <mxCell id="nonce" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.dynamodb;fillColor=#C925D1;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="ledger-ownership">
+          <mxGeometry as="geometry" x="98" y="62" width="48" height="48" />
         </mxCell>
-        <mxCell id="nonce-label" value="Amazon DynamoDB" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="1110.0" y="627" width="152" height="34" />
+        <mxCell id="nonce-label" value="Amazon DynamoDB" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="ledger-ownership">
+          <mxGeometry as="geometry" x="38" y="113" width="168" height="30" />
         </mxCell>
-        <mxCell id="nonce-detail" value="概要と同じ認証用台帳&lt;br&gt;用途別の IAM 条件" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="1110.0" y="664" width="152" height="45" />
+        <mxCell id="nonce-detail" value="概要と同じキー台帳&lt;br&gt;未指定時：スタック作成・Retain&lt;br&gt;既存名指定時：スタック外を参照" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="ledger-ownership">
+          <mxGeometry as="geometry" x="12" y="146" width="221" height="65" />
         </mxCell>
         <mxCell id="mount" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=0.5;exitY=0;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;" edge="1" parent="1" source="runtime" target="s3">
           <mxGeometry as="geometry" relative="1">
@@ -261,15 +285,16 @@
         <mxCell id="verify-mac-text" value="VerifyMac／許可された部署キー" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="661" y="575" width="245" height="22" />
         </mxCell>
-        <mxCell id="consume-nonce" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=1;exitY=0.5;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;" edge="1" parent="1" source="tool" target="nonce">
+        <mxCell id="consume-nonce" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=1;exitY=0.5;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;" edge="1" parent="1" source="tool" target="nonce">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
-              <mxPoint x="1186" y="462" />
+              <mxPoint x="1188" y="462" />
+              <mxPoint x="1188" y="586" />
             </Array>
           </mxGeometry>
         </mxCell>
         <mxCell id="consume-nonce-text" value="NONCE# のみ&lt;br&gt;条件付き登録" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=11;fontStyle=0;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="1190" y="503" width="75" height="42" />
+          <mxGeometry as="geometry" x="1207" y="549" width="93" height="34" />
         </mxCell>
         <mxCell id="conversation-history" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.dynamodb;fillColor=#C925D1;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="291" y="648" width="48" height="48" />
@@ -311,6 +336,15 @@
         </mxCell>
         <mxCell id="inference-text" value="Converse" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="287" y="234" width="78" height="22" />
+        </mxCell>
+        <mxCell id="ledger-ownership" value="" style="rounded=0;fillColor=none;strokeColor=#647E79;strokeWidth=1.25;container=1;collapsible=0;dashed=1;" vertex="1" parent="cloud">
+          <mxGeometry as="geometry" x="1181" y="428" width="245" height="236" />
+        </mxCell>
+        <mxCell id="ledger-ownership-group-icon" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.documents;fillColor=#637381;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="ledger-ownership">
+          <mxGeometry as="geometry" x="0" y="0" width="32" height="32" />
+        </mxCell>
+        <mxCell id="ledger-ownership-heading" value="キー台帳の管理方式" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=13;fontStyle=1;" vertex="1" parent="ledger-ownership">
+          <mxGeometry as="geometry" x="42" y="4" width="193" height="25" />
         </mxCell>
       </root>
     </mxGraphModel>
