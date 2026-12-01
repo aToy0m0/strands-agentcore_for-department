@@ -359,7 +359,9 @@ API Gateway のアクセスログ、呼び出し Lambda、対象 Runtime の順�
 | キー台帳の再利用 | 同じ論理スタック名で別のスタック ARN が採番された。台帳の名前、ARN、`TableId` は同じで、再作成時の CloudFormation 管理対象には含まれなかった。認証・ツール Lambda の参照先と IAM の `KEY#`／`NONCE#` 条件を照合した。 |
 | 削除 | 両回ともスタックは `DELETE_COMPLETE`。元のキー台帳は `ACTIVE`。Runtime、Gateway、会話テーブルとログは削除され、HMAC 鍵は削除待機に入った。配布 ZIP とテンプレートの版は配布 S3 に残った。 |
 
-API 疎通、実際のマウント読み取り、部署間分離、稼働中のスタック更新は次の検証で扱います。対象環境で ReadOnly の確認を完了し、承認後に合成データを使って確認します。AWS CLI の出力に `platformVersion` やマウント設定がない場合は、これらのフィールドを扱える CLI または SDK で `GetAgentRuntime` を照会してください。[GetAgentRuntime](https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_GetAgentRuntime.html)
+別の一時 Runtime では、同じリージョンで Python 3.12 の CodeZip と V2 の固定プレフィックス S3 マウントを組み合わせ、合成ファイルを実際に読み取れました。3 部署のスタック検証は、受付を停止した状態での作成・削除と設定の確認です。
+
+3 部署スタックでの API 疎通とマウント読み取り、部署間分離、稼働中のスタック更新は今後の確認項目です。対象環境で ReadOnly の確認を完了し、承認後に合成データを使って確認します。AWS CLI の出力に `platformVersion` やマウント設定がない場合は、これらのフィールドを扱える CLI または SDK で `GetAgentRuntime` を照会してください。[GetAgentRuntime](https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_GetAgentRuntime.html)
 
 - Runtime の `get-agent-runtime` で `codeConfiguration` の Python 3.12、専用キー、VersionId を照合する。Runtime V2 の初回起動、S3 マウント、許可範囲の一覧・読み取り、別部署と書き込み先への拒否を確認する。承認済みの共用検証では両方のロールに共有データが許可されるため、別部署データの拒否は参照を分けた構成で確認する。
 - 許可 KB の `Retrieve`、他部署 KB と `RetrieveAndGenerate` の拒否、同一リージョンの非ストリーム推論、HTTP API の統合タイムアウト内の応答。
