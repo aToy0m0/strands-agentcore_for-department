@@ -168,6 +168,7 @@ sequenceDiagram
     participant D as DynamoDB 会話履歴
     participant K as 部署のKnowledge Base
     participant G as 共有AgentCore Gateway
+    participant T as ツールLambda
     participant M as Bedrockモデル
 
     C->>H: POST /v1/departments/{departmentId}/invoke
@@ -190,7 +191,10 @@ sequenceDiagram
         P->>P: マウントしたS3から指定ファイルを読む
     end
     P->>G: 部署のHMAC証明を付けてツールを呼ぶ
-    G-->>P: ツールLambdaの結果
+    G->>T: ツールを起動し、部署の証明を渡す
+    T->>T: HMACと部署の許可を確認
+    T-->>G: 認可後にツールの結果を返す
+    G-->>P: ツールの結果を返す
     P->>M: 質問・履歴・資料・ツール結果で推論（Converse）
     M-->>P: 回答
     P->>D: 質問と回答を1ターンとして保存（7日間）
