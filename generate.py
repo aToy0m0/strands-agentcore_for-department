@@ -6,6 +6,7 @@ from pathlib import Path
 
 import yaml
 
+from app.budget import settings as cost_settings
 from app.contracts import DEPARTMENT, INITIAL_TARGET, INVOKE_TIMEOUT, PROOF_HEADER, ROUTE, TOOL_NAME
 from app.proof import GENERATION
 
@@ -64,7 +65,10 @@ def validate_zip(asset, name):
 
 def validate(cfg):
     fields(cfg, ("project", "region", "model", "lambda", "runtime", "departments"),
-           ("mcpTargets", "acceptingRequests", "environment", "allowSharedVerificationData", "existingKeyLedgerName"))
+           ("mcpTargets", "acceptingRequests", "environment", "allowSharedVerificationData", "existingKeyLedgerName",
+            "costControl"))
+    if "costControl" in cfg:
+        cost_settings(cfg["costControl"])
     check(matches(cfg["project"], NAME) and len(cfg["project"]) <= 24, "invalid project")
     check(cfg["model"] == MODEL and isinstance(cfg["region"], str) and cfg["region"] in REGIONS,
           "unsupported combination of V2 region and in-region model")
@@ -145,6 +149,7 @@ def dump(data):
 
 def stack(cfg):
     validate(cfg)
+    cost = cost_settings(cfg["costControl"]) if "costControl" in cfg else None
     project = cfg["project"]
     departments = dict(sorted(cfg["departments"].items()))
     targets = dict(sorted(cfg.get("mcpTargets", {}).items()))
@@ -244,6 +249,11 @@ def stack(cfg):
         "KeySchema": schema(("pk", "HASH"), ("sk", "RANGE")),
         "TimeToLiveSpecification": {"AttributeName": "expiresAt", "Enabled": True},
     })
+    if cost:
+        add("BudgetLedger", "AWS::DynamoDB::Table", "Bedrock推論の月次集計と利用イベント", {
+            **table, "AttributeDefinitions": pk,
+            "TimeToLiveSpecification": {"AttributeName": "expiresAt", "Enabled": True},
+        })
 
     function("Authorizer", "app.handlers.authorize", "強整合のシステムキー認証",
              [statement("dynamodb:GetItem", ledger_arn, leading("KEY#*"))], {"KEY_TABLE": ledger_name})
@@ -355,6 +365,8 @@ def stack(cfg):
         }
         if "contextFile" in item:
             variables["CONTEXT_FILE"] = "/mnt/department/" + item["contextFile"]
+        if cost:
+            variables.update(BUDGET_TABLE=ref("BudgetLedger"), BUDGET_SETTINGS=dump(cost))
         add(runtime, "AWS::BedrockAgentCore::Runtime", f"{dep} 部署のV2 Runtime", {
             "AgentRuntimeName": name, "RoleArn": att(executor), "PlatformVersion": "V2",
             "NetworkConfiguration": {"NetworkMode": "PUBLIC"}, "ProtocolConfiguration": "HTTP",
@@ -372,6 +384,20 @@ def stack(cfg):
             "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [dep + "#${aws:AgentCoreRuntimeSourceSid}"]},
             "Null": {"dynamodb:LeadingKeys": "false", "aws:AgentCoreRuntimeSourceSid": "false"},
         }
+        budget_access = []
+        if cost:
+            budget_arn = att("BudgetLedger")
+            usage_keys = "USAGE#" + dep + "#${aws:AgentCoreRuntimeSourceSid}#*"
+            usage_scope = {**scope, **leading(usage_keys)}
+            usage_scope["Null"]["aws:AgentCoreRuntimeSourceSid"] = "false"
+            month_scope = {**scope, **leading("MONTH#????-??")}
+            enclosed = {"StringEquals": {"dynamodb:EnclosingOperation": "TransactWriteItems"}}
+            budget_access = [
+                statement("dynamodb:GetItem", budget_arn, month_scope),
+                statement("dynamodb:GetItem", budget_arn, usage_scope),
+                statement("dynamodb:PutItem", budget_arn, {**usage_scope, **enclosed}),
+                statement("dynamodb:UpdateItem", budget_arn, {**month_scope, **enclosed}),
+            ]
         add(base + "SessionPolicy", "AWS::IAM::Policy", "V2セッションの署名・Gateway・会話権限", {
             "PolicyName": "RuntimeSession", "Roles": [ref(executor)],
             "PolicyDocument": policy([statement("kms:GenerateMac", sign_key, scope),
@@ -382,6 +408,7 @@ def stack(cfg):
                 statement("dynamodb:PutItem", att("Conversations"), {
                     **conversation_scope, "StringEquals": {"dynamodb:EnclosingOperation": "TransactWriteItems"},
                 }),
+                *budget_access,
             ]),
         })
         guard = policy([
@@ -462,13 +489,16 @@ def stack(cfg):
     resources["HttpApiStage"]["DependsOn"] = ["InitialTarget", "InvokeRoute", "InvokeAuthorizer",
                                                "InvokeHttpPermission", *ready]
 
+    outputs = {"ApiUrl": {"Value": att("HttpApi", "ApiEndpoint")},
+               "GatewayRoleArn": {"Value": att("GatewayRole")},
+               "KeyLedgerName": {"Value": ledger_name}}
+    if cost:
+        outputs["BudgetLedgerName"] = {"Value": ref("BudgetLedger")}
     return {"AWSTemplateFormatVersion": "2010-09-09", "Description": "Department AgentCore Runtime",
             "Metadata": {"ConfigurationRegion": cfg["region"], "ConfigurationProject": project,
                          "ConfigurationEnvironment": cfg.get("environment", "production"),
                          "SharedVerificationData": cfg.get("allowSharedVerificationData", False)},
-            "Resources": resources, "Outputs": {"ApiUrl": {"Value": att("HttpApi", "ApiEndpoint")},
-                                                "GatewayRoleArn": {"Value": att("GatewayRole")},
-                                                "KeyLedgerName": {"Value": ledger_name}}}
+            "Resources": resources, "Outputs": outputs}
 
 
 def yaml_template(config):

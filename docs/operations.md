@@ -49,6 +49,26 @@ $py = './.venv/Scripts/python.exe'
 
 Runtime ZIP は、固定版の Linux ARM64 用ホイールと `runtime_main.py` を ZIP のルートに格納します。AgentCore の管理 Python 3.12 で、既存の `GET /ping` と `POST /invocations` を提供します。ローカルでは ZIP を展開し、展開先で `python runtime_main.py` を起動して、`http://127.0.0.1:8080/ping` の応答を確認します。V2 セッション権限、S3 マウント、KB、Gateway は実環境の疎通で確認します。[Python の直接コード配布](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-code-deploy-python.html)
 
+## 推論費用の月次上限
+
+すべての部署で共有するBedrock推論費用のソフト上限は、設定に `costControl` を追加して有効にします。対象リージョンのモデル単価を確認して設定してください。以下は単価と上限の例です。
+
+```json
+{
+  "costControl": {
+    "monthlyLimitUsd": "15",
+    "inputUsdPerMillion": "0.06",
+    "outputUsdPerMillion": "0.24"
+  }
+}
+```
+
+上限と、入力・出力それぞれの100万トークンあたり単価はUSDの十進文字列です。上限は小数9桁まで、単価は小数3桁まで指定できます。価格変更時は設定を直して再デプロイします。月次行はUTCの `MONTH#YYYY-MM`、使用額は10億分の1ドル単位の `spentNanoUsd` です。CloudFormation出力 `BudgetLedgerName` から台帳を特定し、ReadOnlyのDynamoDB `GetItem` で月次行を確認できます。
+
+既に計上した費用が上限に達すると、次のリクエストは推論や資料検索を開始する前に `429 MODEL_BUDGET_EXCEEDED` を返します。実際にモデルが返した使用量を加算するため、上限直前の1回や同時実行分で超えることがあります。台帳に書けなかった呼び出しの費用や、利用量が返る前に切断された費用は実績に含まれない場合があります。AWSの請求額は別途確認します。
+
+台帳はスタック削除の対象です。台帳を削除すると当月累計と利用記録も消えます。利用イベントには180日のTTLを設定し、月次行はTTLの対象外です。
+
 ## AWS の読み取り事前確認
 
 例のプロファイル名、スタック名、配布キーを環境に合わせます。以下の関数はこの文書の AWS CLI 例で共通です。PowerShell の AWS CLI 出力を UTF-8 に設定し、実行後に元の設定を復元します。対話なしで使える認証済みプロファイルを用意します。認証が失効・未設定の場合はその時点で停止し、利用者本人が手元で対象プロファイルを認証します。

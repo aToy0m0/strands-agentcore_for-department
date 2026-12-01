@@ -141,7 +141,7 @@ def invoke(event, context):
         else:
             code = answer["error"]
             status = {"RUNTIME_DEADLINE": 504, "CONVERSATION_NOT_FOUND": 404,
-                      "CONVERSATION_CONFLICT": 409}.get(code, 502)
+                      "CONVERSATION_CONFLICT": 409, "MODEL_BUDGET_EXCEEDED": 429}.get(code, 502)
             outcome = {"error": code}
     LOG.info("requestId=%s department=%s stage=invoke result=%s", request_id, department,
              outcome.get("error", "SUCCESS"))
@@ -179,6 +179,7 @@ def invoke_runtime(arn, session, request_id, prompt, deadline, new):
             return value
     if type(value) is dict and set(value) == {"ok", "error"} and value["ok"] is False:
         if value["error"] in {"INVALID_REQUEST", "RUNTIME_DEADLINE", "UPSTREAM_FAILURE",
-                              "CONVERSATION_NOT_FOUND", "CONVERSATION_CONFLICT"}:
+                              "CONVERSATION_NOT_FOUND", "CONVERSATION_CONFLICT",
+                              "MODEL_BUDGET_EXCEEDED", "MODEL_USAGE_UNAVAILABLE"}:
             return value
     raise ValueError("malformed Runtime response")

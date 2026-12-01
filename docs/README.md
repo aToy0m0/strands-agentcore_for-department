@@ -11,7 +11,7 @@
 | [部署Runtimeの呼び出しAPI](invoke-api.md) | Pleasanter／Python向けのリクエスト、応答、接続例 |
 | [部署Runtimeのシーケンス仕様](sequences.md) | API Gatewayの受付、Runtimeの起動と内部処理、共有Gatewayのツール認可、必要な資料・ツールだけを使う変更案 |
 | [リソース一覧](resources.md) | サンプルから生成した管理リソースと既存参照 |
-| [AWS 費用の概算](cost-estimate.md) | 固定費、利用料、配布ZIP保管費の見積もり |
+| [AWS 費用の概算](cost-estimate.md) | 固定費、利用料、配布ZIP保管費の見積もり、推論費用の上限 |
 | [設計レビューの判断](review-decisions.md) | 設計上の判断と実環境での確認項目 |
 | [設定サンプル](../config.example.json) | 架空の配布先・資料を使った3部署の分離例 |
 | [全体構成図](architecture/01-overview.png) | HTTP APIを経由する同期実行と会話履歴 |

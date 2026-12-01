@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parent
-MODULES = ("__init__", "contracts", "history", "proof", "runtime")
+MODULES = ("__init__", "budget", "contracts", "history", "proof", "runtime")
 
 
 def add_file(archive, name, content):
