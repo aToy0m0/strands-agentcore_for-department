@@ -86,9 +86,9 @@ sequenceDiagram
     A->>A: 部署別PythonでStrands Agentを組み立てる
     loop 回答が確定するまで（Converse最大3回）
         opt 費用上限が有効
-            A->>B: UTC月の累積推論費用を強整合で読む
+            A->>B: 設定済み上限に対応するUTC月次累計を強整合で読む
             B-->>A: 累積推論費用
-            break 月次上限に到達
+            break 部署Runtime別または全体の月次上限に到達
                 A-->>L: MODEL_BUDGET_EXCEEDED
                 L-->>H: 429
                 H-->>C: 429 MODEL_BUDGET_EXCEEDED
@@ -96,13 +96,13 @@ sequenceDiagram
         end
         A->>M: StrandsからConverse（部署別プロンプト・履歴・ツール定義と結果）
         M-->>A: 回答またはツール要求、実測トークン数
-        opt 費用上限が有効
+        opt 推論費用の計測が有効
             break 使用量が不明
                 A-->>L: MODEL_USAGE_UNAVAILABLE
                 L-->>H: 502
                 H-->>C: 502 MODEL_USAGE_UNAVAILABLE
             end
-            A->>B: この推論の使用量を月次総額に加算
+            A->>B: 利用イベントを保存し、全体と当該Runtimeの月次累計を加算
             B-->>A: 記録完了
         end
         opt モデルがツールを要求（許可リスト・回数を検証）
