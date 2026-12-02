@@ -52,6 +52,10 @@ Runtimeは信頼済みの部署IDで `agents/<部署ID>.py` の `create_agent()`
 
 初期ターゲットは部署名を確認できる読み取り専用ツール。MCP増設を設定した場合はIAM認証付きHTTP APIと検証Lambdaを新ターゲット用に生成する。Gatewayの機械IAM主体だけに無署名の初期化、ツール一覧、pingを許可する。カタログは非機密。業務呼び出しは部署証明を必須とし、prompts/resourcesは受け付けない。GatewayはDEFAULT方式でカタログを同期する。GatewayのREQUESTインターセプターは追加せず、RuntimeのビルドHooksConfigurationも使わない。[MCPサーバーターゲット](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-target-MCPservers.html) [Gatewayインターセプター](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-interceptors-types.html)
 
+## 部署別のテレメトリ
+
+各部署のRuntime設定で既存ロググループ・ストリームを指定すると、本文を含まないアプリケーションのイベント、トレース、メトリクスをOTLPで送信する。Runtimeセッションの権限で署名し、CloudWatch Logs、X-Ray、CloudWatch Metricsの地域エンドポイントへ送る。送信はバックグラウンドで行い、既存のログ保持とスタックのライフサイクルから独立させる。[設定と確認](docs/telemetry.md)
+
 ## 管理とコスト
 
 オプションの `costControl` は全Runtimeで共有するBedrock推論費用の月次ソフト上限です。各Converseの前にUTC月次行を強整合で読み、実行後に実測した入出力トークンを整数のnano USDに換算します。1回のHTTP呼び出しで推論が複数回あっても、各推論の使用量を別々に計上します。部署とセッションに限定した利用イベントの条件付き登録と月次総額の加算を同じDynamoDBトランザクションで実行します。使用量が不明な場合はエラーを返して、会話履歴へ成功ターンを保存しません。台帳にはプロンプトや回答を入れません。 [上限と運用](docs/operations.md#推論費用の月次上限)

@@ -12,6 +12,8 @@ Runtime は会話履歴を DynamoDB に保存し、同じ会話 ID で呼び出�
 
 Strandsのエージェントは部署ごとのPythonファイルで定義します。[営業部](agents/sales.py)、[サポート部](agents/support.py)、[システム部](agents/systems.py)の `create_agent()` で、システムプロンプトや動作を編集できます。共通のリクエスト処理は [app/runtime.py](app/runtime.py) にあります。
 
+[部署別のOpenTelemetry](docs/telemetry.md)は、既存のCloudWatch Logsを指定した部署で有効にできます。
+
 ## 構成図
 
 ![業務システムから部署別 AgentCore Runtime を同期起動する構成](docs/architecture/01-overview.png)

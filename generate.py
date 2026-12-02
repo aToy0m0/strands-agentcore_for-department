@@ -9,6 +9,7 @@ import yaml
 from app.budget import settings as cost_settings
 from app.contracts import DEPARTMENT, INITIAL_TARGET, INVOKE_TIMEOUT, PROOF_HEADER, ROUTE, TOOL_NAME
 from app.proof import GENERATION
+from app.contracts import strict_json
 
 ROOT = Path(__file__).resolve().parent
 REGIONS = {"us-east-1", "us-east-2", "us-west-2", "eu-north-1", "ap-southeast-2"}
@@ -74,6 +75,41 @@ def department_sources(item):
     return mounts, kbs
 
 
+def load_config(path):
+    cfg = strict_json(path.read_text(encoding="utf-8"))
+    if type(cfg) is not dict or type(cfg.get("departments")) is not dict:
+        return cfg
+    base = path.resolve().parent
+    for department, item in cfg["departments"].items():
+        if type(item) is not dict:
+            continue
+        check("runtimeSettings" not in item, f"{department}: use runtimeSettingsFile in deployment config")
+        if "runtimeSettingsFile" in item:
+            filename = item.pop("runtimeSettingsFile")
+            check(isinstance(filename, str) and filename.endswith(".json"), f"{department}: invalid runtimeSettingsFile")
+            relative = Path(filename)
+            target = (base / relative).resolve()
+            check(not relative.is_absolute() and target.is_relative_to(base),
+                  f"{department}: runtimeSettingsFile must stay under the deployment config directory")
+            item["runtimeSettings"] = strict_json(target.read_text(encoding="utf-8"))
+    return cfg
+
+
+def telemetry_destination(settings):
+    fields(settings, (), ("telemetry",))
+    telemetry = settings.get("telemetry", {})
+    fields(telemetry, (), ("enabled", "logGroup", "logStream"))
+    enabled = telemetry.get("enabled", True)
+    check(type(enabled) is bool, "telemetry.enabled must be boolean")
+    group = telemetry.get("logGroup")
+    stream = telemetry.get("logStream")
+    name = r"[A-Za-z0-9_./#-]{1,512}"
+    check("logGroup" not in telemetry or matches(group, name), "invalid telemetry.logGroup")
+    check("logStream" not in telemetry or matches(stream, name), "invalid telemetry.logStream")
+    check(not enabled or not group or stream, "telemetry.logStream is required with logGroup")
+    return (group, stream) if enabled and group else None
+
+
 def validate(cfg):
     fields(cfg, ("project", "region", "model", "lambda", "runtime", "departments"),
            ("mcpTargets", "acceptingRequests", "environment", "allowSharedVerificationData", "existingKeyLedgerName",
@@ -102,7 +138,8 @@ def validate(cfg):
         check(matches(dep, DEPARTMENT), f"invalid department: {dep}")
         legacy_mount = {"bucket", "prefix", "documentKeyId", "contextFile"}
         fields(item, ("label",), (*sorted(legacy_mount), "kb", "s3Mounts", "knowledgeBases",
-                                  "keyGenerations", "signingGeneration", "knowledgeBaseDescriptions"))
+                                  "keyGenerations", "signingGeneration", "knowledgeBaseDescriptions", "runtimeSettings"))
+        telemetry_destination(item.get("runtimeSettings", {}))
         check(isinstance(item["label"], str) and 1 <= len(item["label"]) <= 40
               and item["label"].isprintable(), f"{dep}: invalid label")
         check(not (legacy_mount & item.keys()) if "s3Mounts" in item else {"bucket", "prefix"} <= item.keys(),
@@ -420,6 +457,11 @@ def stack(cfg):
         if item.get("knowledgeBaseDescriptions"):
             variables["KB_DESCRIPTIONS"] = json.dumps(item["knowledgeBaseDescriptions"], ensure_ascii=False,
                                                       separators=(",", ":"))
+        telemetry = telemetry_destination(item.get("runtimeSettings", {}))
+        if telemetry:
+            log_group, log_stream = telemetry
+            variables.update(OTEL_LOG_GROUP=log_group, OTEL_LOG_STREAM=log_stream, OTEL_AWS_REGION=cfg["region"],
+                             OTEL_SERVICE_NAME=f"{project}-{dep}")
         if cost:
             variables.update(BUDGET_TABLE=ref("BudgetLedger"), BUDGET_SETTINGS=dump(cost))
         add(runtime, "AWS::BedrockAgentCore::Runtime", f"{dep} 部署のV2 Runtime", {
@@ -439,6 +481,14 @@ def stack(cfg):
             "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [dep + "#${aws:AgentCoreRuntimeSourceSid}"]},
             "Null": {"dynamodb:LeadingKeys": "false", "aws:AgentCoreRuntimeSourceSid": "false"},
         }
+        telemetry_access = []
+        if telemetry:
+            telemetry_scope = {**scope, "StringEquals": {"aws:RequestedRegion": ref("AWS::Region")}}
+            stream_arn = arn("logs:" + account_region + f"log-group:{log_group}:log-stream:{log_stream}")
+            telemetry_access = [
+                statement("logs:PutLogEvents", stream_arn, telemetry_scope),
+                statement(["xray:PutTraceSegments", "cloudwatch:PutMetricData"], "*", telemetry_scope),
+            ]
         budget_access = []
         if cost:
             budget_arn = att("BudgetLedger")
@@ -464,6 +514,7 @@ def stack(cfg):
                     **conversation_scope, "StringEquals": {"dynamodb:EnclosingOperation": "TransactWriteItems"},
                 }),
                 *budget_access,
+                *telemetry_access,
             ]),
         })
         guard = policy([
@@ -605,7 +656,7 @@ def main():
     parser.add_argument("--inventory", action="store_true")
     args = parser.parse_args()
     try:
-        cfg = json.loads(args.config.read_text(encoding="utf-8"))
+        cfg = load_config(args.config)
         out = ROOT / "out"
         out.mkdir(exist_ok=True)
         path = out / "template.yaml"

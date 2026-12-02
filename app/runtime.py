@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import urllib.request
 import uuid
@@ -18,6 +19,7 @@ from .history import HistoryConflict, HistoryMissing, append, load
 from .budget import BudgetExceeded, UsageUnavailable, assert_can_invoke, month_key, record_usage
 from .proof import make
 from .strands_runtime import RequestModel, run_agent
+from .telemetry import RequestTelemetry
 
 HTTP_MAX = 256 * 1024
 MCP_VERSION = "2025-06-18"
@@ -169,7 +171,9 @@ def run(payload, config=os.environ):
     deadline = payload["deadline"]
     request_id = payload["requestId"]
     department = config["DEPARTMENT"]
-    stage = "start"
+    stage, outcome, session = "start", "UPSTREAM_FAILURE", None
+    otel = RequestTelemetry(config, request_id, department) if config.get("OTEL_LOG_GROUP") else None
+    observe = otel.span if otel else lambda _name: nullcontext()
     try:
         timeout(deadline, 23)
         session = boto3.Session()
@@ -178,7 +182,8 @@ def run(payload, config=os.environ):
         table = config["CONVERSATIONS_TABLE"]
         partition = department + "#" + payload["historySession"]
         ddb = client(session, "dynamodb", deadline, 5)
-        previous, turns = load(ddb, table, partition, payload["newConversation"], deadline)
+        with observe("history_read"):
+            previous, turns = load(ddb, table, partition, payload["newConversation"], deadline)
         budget_table = config.get("BUDGET_TABLE")
         if budget_table:
             budget = strict_json(config["BUDGET_SETTINGS"])
@@ -214,32 +219,41 @@ def run(payload, config=os.environ):
             nonlocal stage
             stage = operation
             LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)
-            return execute_tool(session, deadline, config, operation, value, prompt)
+            with observe(operation):
+                return execute_tool(session, deadline, config, operation, value, prompt)
 
         budget_at = month = None
         model = RequestModel(session, config["MODEL_ID"], lambda: client(session, "bedrock-runtime", deadline, 12),
-                             before_model, after_model)
+                             before_model, after_model, observe)
         answer = run_agent(department, model, messages, tool_catalog(config), execute, prompt)
         stage = "history_commit"
         LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)
-        append(client(session, "dynamodb", deadline, 4), table, partition, previous, prompt, answer, deadline)
+        with observe("history_commit"):
+            append(client(session, "dynamodb", deadline, 4), table, partition, previous, prompt, answer, deadline)
         LOG.info("requestId=%s department=%s stage=complete result=SUCCESS", request_id, department)
+        outcome = "SUCCESS"
         return {"ok": True, "result": {"answer": answer}}
     except (Deadline, TimeoutError):
         LOG.info("requestId=%s department=%s stage=%s result=RUNTIME_DEADLINE", request_id, department, stage)
-        return {"ok": False, "error": "RUNTIME_DEADLINE"}
+        outcome = "RUNTIME_DEADLINE"
+        return {"ok": False, "error": outcome}
     except (BudgetExceeded, UsageUnavailable) as exc:
         code = "MODEL_BUDGET_EXCEEDED" if isinstance(exc, BudgetExceeded) else "MODEL_USAGE_UNAVAILABLE"
         LOG.info("requestId=%s department=%s stage=%s result=%s", request_id, department, stage, code)
+        outcome = code
         return {"ok": False, "error": code}
     except (HistoryMissing, HistoryConflict) as exc:
         code = "CONVERSATION_NOT_FOUND" if isinstance(exc, HistoryMissing) else "CONVERSATION_CONFLICT"
         LOG.info("requestId=%s department=%s stage=%s result=%s", request_id, department, stage, code)
+        outcome = code
         return {"ok": False, "error": code}
     except Exception:
         # The authenticated caller receives a stable code. SDK errors can contain sensitive data.
         LOG.info("requestId=%s department=%s stage=%s result=UPSTREAM_FAILURE", request_id, department, stage)
-        return {"ok": False, "error": "UPSTREAM_FAILURE"}
+        return {"ok": False, "error": outcome}
+    finally:
+        if otel:
+            otel.finish(session, outcome)
 
 
 class Handler(BaseHTTPRequestHandler):

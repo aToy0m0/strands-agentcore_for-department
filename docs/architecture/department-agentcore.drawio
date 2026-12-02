@@ -366,6 +366,9 @@
         <mxCell id="ledger-ownership-heading" value="キー台帳の管理方式" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=13;fontStyle=1;" vertex="1" parent="ledger-ownership">
           <mxGeometry as="geometry" x="42" y="4" width="193" height="25" />
         </mxCell>
+        <mxCell id="optional-otel" value="&lt;b&gt;既存のOTel送信先（任意）&lt;/b&gt;&lt;br&gt;各部署のRuntimeから送信&lt;br&gt;CloudWatch Logs／Metrics・X-Ray" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=#637381;dashed=1;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
+          <mxGeometry as="geometry" x="1205" y="790" width="245" height="85" />
+        </mxCell>
       </root>
     </mxGraphModel>
   </diagram>

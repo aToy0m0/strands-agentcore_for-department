@@ -128,6 +128,27 @@ class RuntimeTests(unittest.TestCase):
         gateway.assert_not_called()
         self.bedrock.converse.assert_called_once()
 
+    def test_only_enabled_runtime_queues_telemetry_and_preserves_response(self):
+        from app import telemetry
+
+        enabled = {**self.cfg, "OTEL_LOG_GROUP": "/example/otel", "OTEL_LOG_STREAM": "sales",
+                   "OTEL_AWS_REGION": "us-east-1", "OTEL_SERVICE_NAME": "example-sales"}
+        self.session.get_credentials = Mock()
+        with patch.object(runtime.boto3, "Session", return_value=self.session), \
+                patch.object(telemetry.POOL, "submit") as submit, \
+                patch.object(telemetry.SLOTS, "acquire", return_value=True):
+            call = {**self.call, "newConversation": True}
+            self.assertTrue(runtime.run(call, self.cfg)["ok"])
+            submit.assert_not_called()
+            self.session.get_credentials.assert_not_called()
+            self.assertTrue(runtime.run(call, enabled)["ok"])
+            submit.assert_called_once()
+            _, region, _, payloads = submit.call_args.args
+            self.assertEqual(region, "us-east-1")
+            self.assertEqual([signal for signal, _, _ in payloads], ["logs", "traces", "metrics"])
+            for _, _, body in payloads:
+                self.assertNotIn(b"next question", body)
+
     def test_converse_receives_only_the_selected_departments_python_agent(self):
         from agents import BASE_PROMPT
         from agents.sales import SYSTEM_PROMPT as sales_prompt
