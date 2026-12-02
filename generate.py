@@ -102,7 +102,7 @@ def validate(cfg):
         check(matches(dep, DEPARTMENT), f"invalid department: {dep}")
         legacy_mount = {"bucket", "prefix", "documentKeyId", "contextFile"}
         fields(item, ("label",), (*sorted(legacy_mount), "kb", "s3Mounts", "knowledgeBases",
-                                  "keyGenerations", "signingGeneration"))
+                                  "keyGenerations", "signingGeneration", "knowledgeBaseDescriptions"))
         check(isinstance(item["label"], str) and 1 <= len(item["label"]) <= 40
               and item["label"].isprintable(), f"{dep}: invalid label")
         check(not (legacy_mount & item.keys()) if "s3Mounts" in item else {"bucket", "prefix"} <= item.keys(),
@@ -138,6 +138,10 @@ def validate(cfg):
               and len(set(department_kbs)) == len(department_kbs)
               and (share or kbs.isdisjoint(department_kbs)), f"{dep}: expected 1 to {MAX_KNOWLEDGE_BASES} distinct KB IDs")
         kbs.update(department_kbs)
+        descriptions = item.get("knowledgeBaseDescriptions", {})
+        check(type(descriptions) is dict and descriptions.keys() <= set(department_kbs)
+              and all(isinstance(v, str) and 1 <= len(v) <= 60 and v.strip() and v.isprintable()
+                      for v in descriptions.values()), f"{dep}: invalid knowledgeBaseDescriptions")
         generations = item.get("keyGenerations", ["v1"])
         check(isinstance(generations, list) and 1 <= len(generations) <= 2
               and all(matches(g, GENERATION) for g in generations)
@@ -413,6 +417,9 @@ def stack(cfg):
             variables["CONTEXT_FILE"] = context_files[0]
         elif context_files:
             variables["CONTEXT_FILES"] = dump(context_files)
+        if item.get("knowledgeBaseDescriptions"):
+            variables["KB_DESCRIPTIONS"] = json.dumps(item["knowledgeBaseDescriptions"], ensure_ascii=False,
+                                                      separators=(",", ":"))
         if cost:
             variables.update(BUDGET_TABLE=ref("BudgetLedger"), BUDGET_SETTINGS=dump(cost))
         add(runtime, "AWS::BedrockAgentCore::Runtime", f"{dep} 部署のV2 Runtime", {

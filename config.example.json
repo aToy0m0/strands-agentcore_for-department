@@ -32,7 +32,11 @@
           "prefix": "sales-archive/",
           "mountPath": "/mnt/archive"
         }
-      ]
+      ],
+      "knowledgeBaseDescriptions": {
+        "EXAMPLE001": "営業手順と提案資料",
+        "EXAMPLE005": "過去の営業事例"
+      }
     },
     "support": {
       "label": "サポート部",

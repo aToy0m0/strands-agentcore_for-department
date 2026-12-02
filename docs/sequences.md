@@ -19,8 +19,10 @@ sequenceDiagram
         A-->>C: 401
     else キーヘッダーあり
         A->>O: システムキーの認証
-        O->>K: KEY#kid を強整合で取得
-        K-->>O: ハッシュ、許可部署、期限、失効状態
+        opt キー形式が有効
+            O->>K: KEY#kid を強整合で取得
+            K-->>O: ハッシュ、許可部署、期限、失効状態
+        end
         O-->>A: 認証判定（許可時は systemId と許可部署）
         alt 認証拒否
             A-->>C: 403
@@ -33,7 +35,7 @@ sequenceDiagram
             else 呼び出し可能
                 I->>R: 対象部署のDEFAULTを同期起動
                 R->>H: 継続時は有効な履歴を読む
-                R->>R: 上限確認・資料取得・ツール呼び出し・推論
+                R->>R: 推論し、モデルが選んだ資料・ツールだけを呼ぶ
                 opt 成功時
                     R->>H: 成功ターンを保存
                 end
@@ -80,40 +82,43 @@ sequenceDiagram
         A->>D: 有効な直近最大6ターンを取得
         D-->>A: 質問と回答の履歴
     end
-    opt 費用上限が有効
-        A->>B: UTC月の累積推論費用を強整合で読む
-        B-->>A: 累積推論費用
-        break 月次上限に到達
-            A-->>L: MODEL_BUDGET_EXCEEDED
-            L-->>H: 429
-            H-->>C: 429 MODEL_BUDGET_EXCEEDED
+    loop 回答が確定するまで（Converse最大3回）
+        opt 費用上限が有効
+            A->>B: UTC月の累積推論費用を強整合で読む
+            B-->>A: 累積推論費用
+            break 月次上限に到達
+                A-->>L: MODEL_BUDGET_EXCEEDED
+                L-->>H: 429
+                H-->>C: 429 MODEL_BUDGET_EXCEEDED
+            end
         end
-    end
-    loop 設定したKnowledge Baseごと
-        A->>K: 質問に関連する資料を最大3件検索
-        K-->>A: 資料の抜粋
-    end
-    opt 参照ファイルを設定済み
-        loop 設定したファイルごと
-            A->>S: マウント内の指定ファイルを読む
-            S-->>A: ファイルの内容
+        A->>M: Converse（質問・履歴・許可されたツール。2回目以降はツール結果も含む）
+        M-->>A: 回答またはツール要求、実測トークン数
+        opt 費用上限が有効
+            break 使用量が不明
+                A-->>L: MODEL_USAGE_UNAVAILABLE
+                L-->>H: 502
+                H-->>C: 502 MODEL_USAGE_UNAVAILABLE
+            end
+            A->>B: この推論の使用量を月次総額に加算
+            B-->>A: 記録完了
         end
-    end
-    A->>G: 部署のHMAC証明を付けてツールを呼ぶ
-    G->>T: ツールを起動し、部署の証明を渡す
-    T->>T: HMACと部署の許可を確認
-    T-->>G: 認可後にツールの結果を返す
-    G-->>A: ツールの結果を返す
-    A->>M: 質問・履歴・資料・ツール結果で推論（Converse）
-    M-->>A: 回答と実測トークン数
-    opt 費用上限が有効
-        break 使用量が不明
-            A-->>L: MODEL_USAGE_UNAVAILABLE
-            L-->>H: 502
-            H-->>C: 502 MODEL_USAGE_UNAVAILABLE
+        opt モデルがツールを要求（許可リスト・回数を検証）
+            opt S3ファイルを選択
+                A->>S: マウント内の許可済みファイルを読む
+                S-->>A: ファイル内容
+            end
+            opt Knowledge Baseを選択
+                A->>K: 選んだKBを検索（各最大3件）
+                K-->>A: 資料の抜粋
+            end
+            opt Gatewayツールを選択
+                A->>G: 部署のHMAC証明付きで選んだツールを呼ぶ
+                G->>T: 証明を渡してツールを起動
+                T-->>G: 認可済みの結果
+                G-->>A: ツール結果
+            end
         end
-        A->>B: 利用イベントの登録と月次総額の加算を同一トランザクションで実行
-        B-->>A: 使用量の記録完了
     end
     A->>D: 質問と回答を1ターンとして保存（7日間）
     D-->>A: 保存成功
@@ -124,9 +129,7 @@ sequenceDiagram
 
 図の `alt` は条件分岐です。この図では、稼働中のセッションを再利用するか、新しく起動するかのどちらかに進みます。
 
-部署Runtime内のPythonコードが履歴・資料・ツール結果を先に集め、Bedrockモデルを1回呼びます。履歴の保存に成功した後で回答を返します。microVMが立ち上がり直しても、同じ `systemId` と部署から同じ `conversationId` を送れば、DynamoDBに有効な履歴がある限り会話を続けられます。Runtimeのアプリ処理予算は最大23秒、呼び出しLambdaは28秒、HTTP API統合は30秒です。呼び出しLambdaは回答、`conversationId`、`requestId` を元のHTTPリクエストの応答として返します。 [Runtime実装](../app/runtime.py) [呼び出しLambda実装](../app/handlers.py)
-
-費用上限を有効にした場合は、履歴確認の後、ナレッジ検索に進む前に月次台帳を読みます。上限に達していれば `429 MODEL_BUDGET_EXCEEDED` を返します。推論後はBedrockが返した使用量を台帳へ記録してから、会話ターンを保存します。 [費用上限の運用](operations.md#推論費用の月次上限)
+モデルが最初のConverseで回答を返した場合は、S3ファイル読み取り・KB検索・Gateway呼び出しを省略します。S3のマウント自体はセッションの初期化で行います。ツールが選ばれた場合はモデルが指定した順で実行し、結果を次のConverseに渡します。図ではS3を先に示していますが、KB検索との順序に依存はありません。ツールは最大2ラウンド・合計5操作、Runtimeの処理予算は最大23秒です。上限超過・不正なツール要求・上流障害では会話に成功ターンを保存しません。 [Runtime実装](../app/runtime.py) [呼び出しLambda実装](../app/handlers.py)
 
 ## Runtime内部のツール認可
 
@@ -163,62 +166,3 @@ sequenceDiagram
 ```
 
 デプロイ済み構成のAWS確認範囲は[実環境の検証項目](operations.md#実環境の検証項目)を参照してください。 [HTTPハンドラー](../app/handlers.py) [ツールの認可](../app/tools.py)
-
-## 必要な資料・ツールだけを呼び出す変更案
-
-現行実装はナレッジ検索とツール呼び出しを毎回行います。この案では、Runtimeが質問と会話履歴を見て、必要な参照先だけを使います。S3ファイルの読み取りとナレッジ検索に順序の依存はありません。図ではS3を先に、ナレッジを後にしています。
-
-```mermaid
-sequenceDiagram
-    participant C as クライアント（Pleasanter／Python）
-    participant H as API Gateway
-    participant L as 呼び出しLambda
-    participant R as 部署Runtime（Python実行）
-    participant M as Bedrock基盤モデル
-    participant D as DynamoDB 会話履歴
-    box AliceBlue 資料参照・ツール連携
-        participant S as 部署資料用S3
-        participant K as 部署Knowledge Base
-        participant G as 共有AgentCore Gateway
-        participant T as ツールLambda
-    end
-
-    C->>H: 部署APIへリクエスト
-    H->>L: 認証後にリクエストを渡す
-    L->>R: 対象部署を同期呼び出し
-
-    opt 新規セッションまたは既存環境が終了済み
-        R->>S: 部署用S3を読み取り専用でマウント
-        R->>R: CodeZipのPythonを起動
-    end
-    opt 会話の続き
-        R->>D: 有効な会話履歴を取得
-        D-->>R: 会話履歴
-    end
-
-    R->>R: 質問と履歴から必要な参照先を判定
-    opt 設定済みのS3ファイルが必要
-        R->>S: マウント先のファイルを読む
-        S-->>R: ファイルの内容
-    end
-    opt ナレッジ検索が必要
-        R->>K: 関連資料を検索
-        K-->>R: 資料の抜粋
-    end
-    opt ツールが必要
-        R->>G: 部署のHMAC証明を付けて呼び出す
-        G->>T: 証明を渡してツールを起動
-        T->>T: HMACと部署の権限を確認
-        T-->>G: ツール結果
-        G-->>R: ツール結果
-    end
-
-    R->>M: 質問・履歴・取得した情報で推論
-    M-->>R: 回答
-    R->>D: 質問と回答を保存（7日間）
-    R-->>L: 回答
-    L-->>H: 回答・conversationId・requestId
-    H-->>C: 元のHTTPリクエストに応答
-```
-
-新規会話で「こんにちは」だけなら、S3ファイルの読み取り、ナレッジ検索、GatewayとツールLambdaの呼び出しを省略します。S3のマウントは新規セッションの起動設定として行います。

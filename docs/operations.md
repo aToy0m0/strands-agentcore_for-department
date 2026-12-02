@@ -33,8 +33,8 @@ Python で CloudFormation テンプレートを生成し、部署共通の Runti
 
 ### 部署の資料参照を設定する
 
-- `knowledgeBases` に既存KBのIDを1〜5件指定します。1リクエストにつき設定順に各KBを検索し、最大3件ずつ取得します。参照先が増えると検索時間と費用も増えます。
-- `s3Mounts` に1〜5件指定します。各項目には `bucket`、末尾が `/` の `prefix`、部署内で一意の `mountPath`（例 `/mnt/archive`）が必要です。暗号化には必要に応じて `documentKeyId` を指定します。任意の `contextFile` にはマウント直下のUTF-8テキスト名を指定します。指定したファイルだけを推論用に読み込みます。
+- `knowledgeBases` に既存KBのIDを1〜5件指定します。モデルが選んだKBだけを検索し、最大3件ずつ取得します。任意の `knowledgeBaseDescriptions` にKBのIDと60文字以内の用途説明を指定すると、モデルが複数の候補を区別できます。用途説明はモデルに渡すため、機密情報を含めないでください。
+- `s3Mounts` に1〜5件指定します。各項目には `bucket`、末尾が `/` の `prefix`、部署内で一意の `mountPath`（例 `/mnt/archive`）が必要です。暗号化には必要に応じて `documentKeyId` を指定します。任意の `contextFile` にはマウント直下のUTF-8テキスト名を指定します。マウントはセッション起動時に行い、設定済みファイルのうちモデルが選んだものだけを読み込みます。
 - 従来の `kb` と、`bucket`・`prefix`・任意の `documentKeyId`／`contextFile` も読み込めます。新旧の指定はKBとS3それぞれで片方に統一します。旧S3形式のマウント先は `/mnt/department` のままです。
 - 参照先は同じアカウント・リージョンに置きます。本番では部署をまたいで同じKBまたは重複するS3範囲を割り当てられません。構成変更時は新しいRuntime ZIPを発行し、該当部署で全マウントのコールド起動と各KBの検索、別部署への拒否を確認します。
 
@@ -364,7 +364,7 @@ $next | Select-Object requestId, conversationId
 3 部署スタックでの API 疎通とマウント読み取り、部署間分離、稼働中のスタック更新は今後の確認項目です。対象環境で ReadOnly の確認を完了し、承認後に合成データを使って確認します。AWS CLI の出力に `platformVersion` やマウント設定がない場合は、これらのフィールドを扱える CLI または SDK で `GetAgentRuntime` を照会してください。[GetAgentRuntime](https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_GetAgentRuntime.html)
 
 - Runtime の `get-agent-runtime` で `codeConfiguration` の Python 3.12、専用キー、VersionId を照合する。Runtime V2 の初回起動、S3 マウント、許可範囲の一覧・読み取り、別部署と書き込み先への拒否を確認する。承認済みの共用検証では両方のロールに共有データが許可されるため、別部署データの拒否は参照を分けた構成で確認する。
-- 許可 KB の `Retrieve`、他部署 KB と `RetrieveAndGenerate` の拒否、同一リージョンの非ストリーム推論、HTTP API の統合タイムアウト内の応答。
+- 挨拶で資料やGatewayを呼ばないこと、資料が必要な質問で想定した許可済みソースだけを使うこと、許可 KB の `Retrieve`、他部署 KB と `RetrieveAndGenerate` の拒否、同一リージョンの非ストリーム推論、HTTP API の統合タイムアウト内の応答。
 - 呼び出し Lambda の正常起動と、許可されていない主体からの直接起動拒否。Runtime ARN、会話パーティション、セッション ID の IAM 制約。
 - Gateway のツール完全修飾名、Lambda client context の証明ヘッダー、正しい MAC、不正な MAC、nonce 再使用の結果。追加 MCP ターゲットでは IAM 認可、ツール一覧同期と、業務呼び出し時の証明伝播。
 - セッション終了後の会話復元、別部署・別システムの会話 ID 拒否、TTL 境界、並行要求、タイムアウトと履歴保存結果の相関。
