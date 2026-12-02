@@ -4,7 +4,13 @@
 
 ## 設定
 
-デプロイ設定の `departments.<部署ID>.runtimeSettingsFile` に、設定ファイルから見た相対パスを指定します。[システム部の設定例](../runtime-settings/systems.json)は初期状態で無効です。実環境用ファイルはGit管理外に置きます。
+デプロイ設定の `departments.<部署ID>.runtimeSettingsFile` に、設定ファイルから見た相対パスを指定します。[システム部の設定例](../runtime-settings/systems.json)は架空の送信先を記載しており、初期状態では無効です。
+
+システム部だけを有効にする場合は、次の手順で設定します。
+
+1. リポジトリのルートに `config.json` を置く場合は、システム部の設定例を `_private/runtime-settings/systems.json` にコピーします。
+2. `config.json` の `departments.systems.runtimeSettingsFile` を `_private/runtime-settings/systems.json` に変更します。
+3. コピーしたファイルの `logGroup` と `logStream` を既存の送信先に置き換え、`enabled` を `true` にします。
 
 ```json
 {
@@ -16,7 +22,7 @@
 }
 ```
 
-グループとストリームは部署のRuntimeと同じアカウント・リージョンに用意済みであることをReadOnlyで確認します。ログ送信はそのストリームに限定し、作成・削除・保持変更は行いません。メトリクスとトレースは同じリージョンのサービスへSigV4で送ります。OTLPのメトリクスとトレースの書き込み権限には、AWSのサービス仕様に合わせて `Resource: "*"` を使用します。アクセスは該当Runtimeのセッションとリージョンに限定します。[CloudWatchのOTLPエンドポイント](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTLPEndpoint.html) [OTLPメトリクスのIAM要件](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/metrics-otel-send.html#metrics-otel-send-iam)
+グループとストリームは部署のRuntimeと同じアカウント・リージョンに用意済みであることをReadOnlyで確認します。スタックはそのストリームへの書き込み権限だけを付けます。既存のロググループとストリームは所有者が管理します。メトリクスとトレースは同じリージョンのサービスへSigV4で送ります。OTLPのメトリクスとトレースの書き込み権限には、AWSのサービス仕様に合わせて `Resource: "*"` を使用します。アクセスは該当Runtimeのセッションとリージョンに限定します。[CloudWatchのOTLPエンドポイント](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTLPEndpoint.html) [OTLPメトリクスのIAM要件](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/metrics-otel-send.html#metrics-otel-send-iam)
 
 ## 確認先
 
