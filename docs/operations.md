@@ -33,10 +33,10 @@ Python で CloudFormation テンプレートを生成し、部署共通の Runti
 
 ### 部署のプロンプトと出力を設定する
 
-`agents/<部署ID>.json` を編集すると、その部署の応答方針を変えられます。初期ファイルは [営業部](../agents/sales.json)、[サポート部](../agents/support.json)、[システム部](../agents/systems.json)です。
+`agents/<部署ID>.py` を編集すると、その部署の応答方針を変えられます。初期ファイルは [営業部](../agents/sales.py)、[サポート部](../agents/support.py)、[システム部](../agents/systems.py)です。
 
-- `systemPrompt` は、その部署に求める役割や応答方針を記述します。最大4,000文字です。共通の回答・ツール利用ルールはRuntimeが追記します。
-- `maxOutputTokens` は各モデル呼び出しの出力上限です。省略時は768で、1〜768を指定できます。ファイルのない部署は共通のプロンプトと上限を使います。
+- `SYSTEM_PROMPT` は、その部署に求める役割や応答方針を記述します。`create_agent()` で共通の `build_agent()` に渡すと、共通の回答・ツール利用ルールが加わります。
+- `build_agent()` の `max_output_tokens` は各モデル呼び出しの出力上限です。省略時は768で、1〜768を指定できます。専用Pythonファイルがない部署は共通のStrands Agentを使います。
 - APIキーや実環境固有の値はプロンプトに書き込まないでください。KBやS3の接続先とIAMの設定は、引き続きデプロイ設定で指定します。
 
 変更後はRuntime ZIPを作り直し、配布用S3の新しい `VersionId` を指定します。ZIPは全部署で共有するため、スタック更新で新バージョンが3部署に配備されます。回答へ適用されるプロンプトは部署ごとに独立しています。
@@ -64,7 +64,7 @@ $py = './.venv/Scripts/python.exe'
 
 `out/resources.md` は生成した構成のリソース一覧です。環境を切り替えて生成すると `out/template.yaml` とともに上書きされます。Lambda ZIP は `app/` を同梱し、Python 3.12 Lambda 環境の SDK を使います。`package_lambda.py` は ZIP とその SHA-256 を出力します。[Lambda Python の ZIP 配布](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html)
 
-Runtime ZIP は、固定版の Linux ARM64 用ホイール、`runtime_main.py`、共通の実行コード、`agents/` の部署別設定を格納します。AgentCore の管理 Python 3.12 で、既存の `GET /ping` と `POST /invocations` を提供します。ローカルでは ZIP を展開し、展開先で `python runtime_main.py` を起動して、`http://127.0.0.1:8080/ping` の応答を確認します。V2 セッション権限、S3 マウント、KB、Gateway は実環境の疎通で確認します。[Python の直接コード配布](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-code-deploy-python.html)
+Runtime ZIP は、固定版の Linux ARM64 用ホイール、`runtime_main.py`、共通の実行コード、`agents/` の部署別Pythonコード、Strands SDKを含む固定版依存を格納します。AgentCore の管理 Python 3.12 で、既存の `GET /ping` と `POST /invocations` を提供します。ローカルでは ZIP を展開し、展開先で `python runtime_main.py` を起動して、`http://127.0.0.1:8080/ping` の応答を確認します。V2 セッション権限、S3 マウント、KB、Gateway は実環境の疎通で確認します。[Python の直接コード配布](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-code-deploy-python.html)
 
 ## 推論費用の月次上限
 

@@ -6,14 +6,10 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from botocore.exceptions import ClientError
-
-from app import agent_profiles
 
 from app import history, proof, runtime, tools
 
@@ -95,9 +91,9 @@ class RuntimeTests(unittest.TestCase):
             "output": {"message": {"role": "assistant", "content": [{"text": "completion"}]}}}
         self.cfg = {"KB_ID": "EXAMPLE001", "MODEL_ID": "example", "DEPARTMENT": "sales",
                     "CONVERSATIONS_TABLE": "history"}
-        self.session = SimpleNamespace(client=lambda service, config: {
+        self.session = SimpleNamespace(region_name="us-east-1", client=lambda service_name, config, **_: {
             "dynamodb": self.ddb, "bedrock-agent-runtime": self.kb, "bedrock-runtime": self.bedrock,
-        }[service])
+        }[service_name])
         self.call = {"prompt": "next question", "requestId": "request-id", "historySession": "a" * 64,
                      "newConversation": False, "deadline": int(time.time()) + 20}
 
@@ -132,28 +128,19 @@ class RuntimeTests(unittest.TestCase):
         gateway.assert_not_called()
         self.bedrock.converse.assert_called_once()
 
-    def test_converse_receives_only_the_configured_departments_profile(self):
-        cfg = {**self.cfg, "DEPARTMENT": "systems"}
-        with TemporaryDirectory() as folder:
-            directory = Path(folder)
-            (directory / "systems.json").write_text(
-                '{"systemPrompt":"Systems prompt","maxOutputTokens":128}', encoding="utf-8")
-            (directory / "sales.json").write_text('{"systemPrompt":"Sales prompt"}', encoding="utf-8")
-            with patch.object(agent_profiles, "PROFILE_DIR", directory), \
-                    patch.object(runtime.boto3, "Session", return_value=self.session):
-                result = runtime.run({**self.call, "newConversation": True}, cfg)
-                self.assertTrue(result["ok"])
-                request = self.bedrock.converse.call_args.kwargs
-                self.assertIn("Systems prompt", request["system"][0]["text"])
-                self.assertIn(agent_profiles.BASE_PROMPT, request["system"][0]["text"])
-                self.assertNotIn("Sales prompt", request["system"][0]["text"])
-                self.assertEqual(request["inferenceConfig"]["maxTokens"], 128)
-                self.assertEqual(agent_profiles.load_agent_profile("legal"),
-                                 (agent_profiles.BASE_PROMPT, agent_profiles.MAX_OUTPUT_TOKENS))
-                (directory / "systems.json").write_text('{"maxOutputTokens":true}', encoding="utf-8")
-                self.assertEqual(runtime.run({**self.call, "newConversation": True}, cfg)["error"],
-                                 "UPSTREAM_FAILURE")
-                self.bedrock.converse.assert_called_once()
+    def test_converse_receives_only_the_selected_departments_python_agent(self):
+        from agents import BASE_PROMPT
+        from agents.sales import SYSTEM_PROMPT as sales_prompt
+        from agents.systems import SYSTEM_PROMPT as systems_prompt
+
+        with patch.object(runtime.boto3, "Session", return_value=self.session):
+            result = runtime.run({**self.call, "newConversation": True}, {**self.cfg, "DEPARTMENT": "systems"})
+        self.assertTrue(result["ok"])
+        request = self.bedrock.converse.call_args.kwargs
+        self.assertIn(systems_prompt, request["system"][0]["text"])
+        self.assertIn(BASE_PROMPT, request["system"][0]["text"])
+        self.assertNotIn(sales_prompt, request["system"][0]["text"])
+        self.assertEqual(request["inferenceConfig"]["maxTokens"], 768)
 
     def test_executes_only_model_selected_references(self):
         from io import StringIO
@@ -192,6 +179,22 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(runtime.run({**self.call, "newConversation": True}, cfg)["error"], "UPSTREAM_FAILURE")
         open_file.assert_not_called()
         self.kb.retrieve.assert_not_called()
+
+    def test_selected_source_failure_stops_remaining_tools_and_model(self):
+        calls = [{"toolUse": {"name": name, "toolUseId": name, "input": {}}}
+                 for name in ("search_kb_1", "read_file_1")]
+        self.bedrock.converse.return_value = {
+            "stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": calls}},
+        }
+        self.kb.retrieve.side_effect = OSError("sensitive tool failure")
+        cfg = {**self.cfg, "CONTEXT_FILE": "/mnt/one/first.txt"}
+        with patch.object(runtime.boto3, "Session", return_value=self.session), \
+                patch("builtins.open") as open_file, self.assertLogs(runtime.LOG, level="INFO") as logs:
+            self.assertEqual(runtime.run({**self.call, "newConversation": True}, cfg)["error"], "UPSTREAM_FAILURE")
+        self.assertNotIn("sensitive", "\n".join(logs.output))
+        open_file.assert_not_called()
+        self.bedrock.converse.assert_called_once()
+        self.ddb.transact_write_items.assert_not_called()
 
     def test_read_or_commit_failure_is_not_an_empty_history_success(self):
         self.ddb.get_item.side_effect = OSError("sensitive output")
