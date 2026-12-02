@@ -31,6 +31,16 @@ Python で CloudFormation テンプレートを生成し、部署共通の Runti
 | `mcpTargets` | 管理対象の追加ターゲット。初期構成は空のオブジェクト。追加方法は後述 |
 | `acceptingRequests` | 既定は `true`。計画停止時に `false` を適用すると認証・認可を通過した新規リクエストに `503` を返す |
 
+### 部署のプロンプトと出力を設定する
+
+`agents/<部署ID>.json` を編集すると、その部署の応答方針を変えられます。初期ファイルは [営業部](../agents/sales.json)、[サポート部](../agents/support.json)、[システム部](../agents/systems.json)です。
+
+- `systemPrompt` は、その部署に求める役割や応答方針を記述します。最大4,000文字です。共通の回答・ツール利用ルールはRuntimeが追記します。
+- `maxOutputTokens` は各モデル呼び出しの出力上限です。省略時は768で、1〜768を指定できます。ファイルのない部署は共通のプロンプトと上限を使います。
+- APIキーや実環境固有の値はプロンプトに書き込まないでください。KBやS3の接続先とIAMの設定は、引き続きデプロイ設定で指定します。
+
+変更後はRuntime ZIPを作り直し、配布用S3の新しい `VersionId` を指定します。ZIPは全部署で共有するため、スタック更新で新バージョンが3部署に配備されます。回答へ適用されるプロンプトは部署ごとに独立しています。
+
 ### 部署の資料参照を設定する
 
 - `knowledgeBases` に既存KBのIDを1〜5件指定します。モデルが選んだKBだけを検索し、最大3件ずつ取得します。任意の `knowledgeBaseDescriptions` にKBのIDと60文字以内の用途説明を指定すると、モデルが複数の候補を区別できます。用途説明はモデルに渡すため、機密情報を含めないでください。
@@ -54,7 +64,7 @@ $py = './.venv/Scripts/python.exe'
 
 `out/resources.md` は生成した構成のリソース一覧です。環境を切り替えて生成すると `out/template.yaml` とともに上書きされます。Lambda ZIP は `app/` を同梱し、Python 3.12 Lambda 環境の SDK を使います。`package_lambda.py` は ZIP とその SHA-256 を出力します。[Lambda Python の ZIP 配布](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html)
 
-Runtime ZIP は、固定版の Linux ARM64 用ホイールと `runtime_main.py` を ZIP のルートに格納します。AgentCore の管理 Python 3.12 で、既存の `GET /ping` と `POST /invocations` を提供します。ローカルでは ZIP を展開し、展開先で `python runtime_main.py` を起動して、`http://127.0.0.1:8080/ping` の応答を確認します。V2 セッション権限、S3 マウント、KB、Gateway は実環境の疎通で確認します。[Python の直接コード配布](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-code-deploy-python.html)
+Runtime ZIP は、固定版の Linux ARM64 用ホイール、`runtime_main.py`、共通の実行コード、`agents/` の部署別設定を格納します。AgentCore の管理 Python 3.12 で、既存の `GET /ping` と `POST /invocations` を提供します。ローカルでは ZIP を展開し、展開先で `python runtime_main.py` を起動して、`http://127.0.0.1:8080/ping` の応答を確認します。V2 セッション権限、S3 マウント、KB、Gateway は実環境の疎通で確認します。[Python の直接コード配布](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-code-deploy-python.html)
 
 ## 推論費用の月次上限
 

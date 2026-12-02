@@ -6,10 +6,14 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from botocore.exceptions import ClientError
+
+from app import agent_profiles
 
 from app import history, proof, runtime, tools
 
@@ -127,6 +131,29 @@ class RuntimeTests(unittest.TestCase):
         open_file.assert_not_called()
         gateway.assert_not_called()
         self.bedrock.converse.assert_called_once()
+
+    def test_converse_receives_only_the_configured_departments_profile(self):
+        cfg = {**self.cfg, "DEPARTMENT": "systems"}
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            (directory / "systems.json").write_text(
+                '{"systemPrompt":"Systems prompt","maxOutputTokens":128}', encoding="utf-8")
+            (directory / "sales.json").write_text('{"systemPrompt":"Sales prompt"}', encoding="utf-8")
+            with patch.object(agent_profiles, "PROFILE_DIR", directory), \
+                    patch.object(runtime.boto3, "Session", return_value=self.session):
+                result = runtime.run({**self.call, "newConversation": True}, cfg)
+                self.assertTrue(result["ok"])
+                request = self.bedrock.converse.call_args.kwargs
+                self.assertIn("Systems prompt", request["system"][0]["text"])
+                self.assertIn(agent_profiles.BASE_PROMPT, request["system"][0]["text"])
+                self.assertNotIn("Sales prompt", request["system"][0]["text"])
+                self.assertEqual(request["inferenceConfig"]["maxTokens"], 128)
+                self.assertEqual(agent_profiles.load_agent_profile("legal"),
+                                 (agent_profiles.BASE_PROMPT, agent_profiles.MAX_OUTPUT_TOKENS))
+                (directory / "systems.json").write_text('{"maxOutputTokens":true}', encoding="utf-8")
+                self.assertEqual(runtime.run({**self.call, "newConversation": True}, cfg)["error"],
+                                 "UPSTREAM_FAILURE")
+                self.bedrock.converse.assert_called_once()
 
     def test_executes_only_model_selected_references(self):
         from io import StringIO
