@@ -109,7 +109,7 @@ class TemplateTests(unittest.TestCase):
                 "Code": {"S3": {"Bucket": self.config["runtime"]["bucket"],
                                  "Prefix": self.config["runtime"]["key"],
                                  "VersionId": self.config["runtime"]["version"]}},
-                "Runtime": "PYTHON_3_12", "EntryPoint": ["runtime_main.py"],
+                "Runtime": "PYTHON_3_14", "EntryPoint": ["runtime_main.py"],
             }})
             self.assertEqual(runtime["FilesystemConfigurations"][0]["S3BucketMount"]["Prefix"], dep + "/")
             resource_arn = {"Fn::GetAtt": [base + "Runtime", "AgentRuntimeArn"]}
