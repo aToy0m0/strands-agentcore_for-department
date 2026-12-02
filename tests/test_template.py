@@ -15,6 +15,7 @@ class TemplateTests(unittest.TestCase):
         # Exercise compatibility by expressing the first source of each sample department in the old format.
         self.config = copy.deepcopy(self.example)
         for department in self.config["departments"].values():
+            department.pop("knowledgeBaseDescriptions", None)
             mount = department.pop("s3Mounts")[0]
             department.update(bucket=mount["bucket"], prefix=mount["prefix"], kb=department.pop("knowledgeBases")[0])
         self.base = generate.stack(self.config)["Resources"]

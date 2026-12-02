@@ -15,14 +15,14 @@ Bedrockの入出力トークン費用を全部署共通で抑えるには、任�
 
 ## 月 10,000 回の利用例
 
-既定の 3 部署と初期 Lambda ターゲット 1 個を使う例です。全 10,000 回が成功し、うち 8,000 回が既存会話の継続とします。各回で KB 検索、Nova Lite 推論、ツール実行、会話ターン保存が 1 回ずつ起きます。平均時間・メモリ・トークン・項目サイズは見積もり用の仮定です。
+既定の 3 部署と初期 Lambda ターゲット 1 個を使う例です。全 10,000 回が成功し、うち 8,000 回が既存会話の継続とします。比較用に、各リクエストで KB 検索と Gateway ツールを1回ずつ使い、会話ターンを1回保存するケースを仮定します。Nova Lite のトークン数はツール選択・回答生成を含む全Converseの合計です。
 
 | 項目 | 月間の見積式 | USD |
 | --- | --- | ---: |
 | HMAC 鍵 | 3 個 × 1 USD／月。[KMS 料金](https://aws.amazon.com/kms/pricing/) | 3.000 |
 | AgentCore Runtime V2 | 10,000 × (3 vCPU 秒 × 0.1276 USD／vCPU 時間 + 70 GB 秒 × 0.0169 USD／GB 時間) ÷ 3,600。例のメモリ時間は 1 GB で処理・待機を合わせて 70 秒と仮定。[AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/) | 4.349 |
 | Bedrock Nova Lite | 10,000 × (入力 2,000 × 0.06 USD + 出力 300 × 0.24 USD) ÷ 100 万トークン。入力に履歴と資料抜粋等を含む。[Bedrock 料金](https://aws.amazon.com/bedrock/pricing/) · [Nova Lite の AWS 公開単価例](https://aws.amazon.com/blogs/migration-and-modernization/migrate-your-ai-workloads-to-amazon-bedrock-with-aws-transform/) | 1.920 |
-| AgentCore Gateway | 30,000 課金対象操作と仮定 × 0.005 USD ÷ 1,000。実装は各回で MCP 初期化、初期化完了通知、ツール実行を送る。各操作の請求上の計上数は利用明細で確認。[AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/) | 0.150 |
+| AgentCore Gateway | 30,000 課金対象操作と仮定 × 0.005 USD ÷ 1,000。Gatewayツールを選んだ回には MCP 初期化、初期化完了通知、ツール実行を送る。各操作の請求上の計上数は利用明細で確認。[AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/) | 0.150 |
 | KMS MAC | (10,000 GenerateMac + 10,000 VerifyMac) × 0.03 USD ÷ 10,000。資料と配布 ZIP の SSE-KMS 利用は別途。[KMS 料金](https://aws.amazon.com/kms/pricing/) | 0.060 |
 | API Gateway HTTP API | 10,000 × 1 USD ÷ 100 万。データ転送量は別途。[API Gateway 料金](https://aws.amazon.com/api-gateway/pricing/) | 0.010 |
 | Lambda | 30,000 件 × 0.20 USD ÷ 100 万 + 10,000 × (0.05 + 10 + 0.15) 秒 × 0.125 GB × 0.0000166667 USD／GB 秒。順に認証、Runtime 呼び出し、初期ツールの Lambda を仮定。[Lambda 料金](https://aws.amazon.com/lambda/pricing/) | 0.219 |
@@ -36,7 +36,7 @@ Bedrockの入出力トークン費用を全部署共通で抑えるには、任�
 
 ## 既存の Knowledge Base と資料にかかる費用
 
-- **Bedrock Managed Knowledge Base** を参照する場合、標準 `Retrieve` は 1,000 回あたり 1 USD なので、月 10,000 リクエストで各1件のKBを検索するなら **10 USD** を小計に加えます。複数KBを設定する場合はリクエスト数に各部署のKB数を掛けて検索回数を見積もります。インデックス保存は原データ 1 GB あたり月 5 USD です。既存 KB の固定保管費は、その所有者の費用として見積もります。[Bedrock Knowledge Bases 料金](https://aws.amazon.com/bedrock/pricing/)
+- **Bedrock Managed Knowledge Base** を参照する場合、標準 `Retrieve` は 1,000 回あたり 1 USD なので、月 10,000 リクエストで各1件のKBを検索するなら **10 USD** を小計に加えます。複数KBを設定する場合は、各部署のリクエスト数に1回あたり実際に検索する平均KB数を掛けて見積もります。インデックス保存は原データ 1 GB あたり月 5 USD です。既存 KB の固定保管費は、その所有者の費用として見積もります。[Bedrock Knowledge Bases 料金](https://aws.amazon.com/bedrock/pricing/)
 - **自分でストレージを管理する KB** の場合は、検索用埋め込みモデル、ベクトルストアの検索・計算・保管、必要な取り込み・再同期などを構成ごとに積み上げます。上の Managed Knowledge Base 用の `Retrieve` 単価を流用しないでください。[Bedrock Knowledge Bases 料金](https://aws.amazon.com/bedrock/pricing/)
 - 部署資料 S3 と配布 S3 は、保存容量、GET・LIST・PUT などの操作数、ストレージクラスの取得料金、データ転送を分けて積み上げます。SSE-KMS の復号、追加 MCP ターゲットを使う場合の HTTP API・Lambda・Gateway・MAC・nonce 書き込み、ログ検索は利用量に応じて加算します。ツールの検索機能やインデックスが課金対象となる構成では Gateway の Search API と索引料金も加えます。[S3 料金](https://aws.amazon.com/s3/pricing/) · [KMS 料金](https://aws.amazon.com/kms/pricing/) · [AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/)
 

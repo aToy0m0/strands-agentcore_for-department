@@ -87,7 +87,8 @@ class RuntimeTests(unittest.TestCase):
         self.kb = Mock()
         self.kb.retrieve.return_value = {"retrievalResults": [{"content": {"text": "reference"}}]}
         self.bedrock = Mock()
-        self.bedrock.converse.return_value = {"output": {"message": {"content": [{"text": "completion"}]}}}
+        self.bedrock.converse.return_value = {"stopReason": "end_turn",
+            "output": {"message": {"role": "assistant", "content": [{"text": "completion"}]}}}
         self.cfg = {"KB_ID": "EXAMPLE001", "MODEL_ID": "example", "DEPARTMENT": "sales",
                     "CONVERSATIONS_TABLE": "history"}
         self.session = SimpleNamespace(client=lambda service, config: {
@@ -106,7 +107,7 @@ class RuntimeTests(unittest.TestCase):
             "turnVersion": 1, "expiresAt": now + 30,
         })]}
         with patch.object(runtime.boto3, "Session", return_value=self.session) as sdk, \
-                patch.object(runtime, "department_tools", return_value=[]):
+                patch.object(runtime, "department_tool"):
             result = runtime.run(self.call, self.cfg)
         self.assertTrue(result["ok"])
         sdk.assert_called_once()
@@ -116,32 +117,59 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.ddb.get_item.call_args.kwargs["Key"]["pk"]["S"], "sales#" + "a" * 64)
         self.ddb.transact_write_items.assert_called_once()
 
-    def test_multiple_knowledge_bases_and_context_files_feed_one_inference(self):
+    def test_direct_answer_does_not_access_any_reference(self):
+        cfg = {**self.cfg, "CONTEXT_FILE": "/mnt/one/first.txt", "TOOLS": '["target___get_department_info"]'}
+        with patch.object(runtime.boto3, "Session", return_value=self.session), \
+                patch.object(runtime, "department_tool") as gateway, patch("builtins.open") as open_file:
+            result = runtime.run({**self.call, "newConversation": True}, cfg)
+        self.assertTrue(result["ok"])
+        self.kb.retrieve.assert_not_called()
+        open_file.assert_not_called()
+        gateway.assert_not_called()
+        self.bedrock.converse.assert_called_once()
+
+    def test_executes_only_model_selected_references(self):
         from io import StringIO
 
         cfg = {**self.cfg, "KB_IDS": '["EXAMPLE001","EXAMPLE004"]',
-               "CONTEXT_FILES": '["/mnt/one/first.txt","/mnt/two/second.txt"]'}
-        cfg.pop("KB_ID")
-        self.kb.retrieve.side_effect = [
-            {"retrievalResults": [{"content": {"text": "first KB"}}]},
-            {"retrievalResults": [{"content": {"text": "second KB"}}]},
+               "CONTEXT_FILES": '["/mnt/one/first.txt","/mnt/two/second.txt"]',
+               "TOOLS": '["first___get_department_info","second___get_department_info"]'}
+        calls = [{"toolUse": {"toolUseId": name, "name": name, "input": {}}}
+                 for name in ("read_file_2", "search_kb_2", "department_info_2")]
+        self.bedrock.converse.side_effect = [
+            {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": calls}}},
+            self.bedrock.converse.return_value,
         ]
-        local_files = {"/mnt/one/first.txt": "first file", "/mnt/two/second.txt": "second file"}
         with patch.object(runtime.boto3, "Session", return_value=self.session), \
-                patch.object(runtime, "department_tools", return_value=[]), \
-                patch("builtins.open", side_effect=lambda path, **kwargs: StringIO(local_files[path])):
+                patch.object(runtime, "department_tool", return_value={"department": "sales"}) as gateway, \
+                patch("builtins.open", return_value=StringIO("second file")) as open_file:
             result = runtime.run({**self.call, "newConversation": True}, cfg)
         self.assertTrue(result["ok"])
-        self.assertEqual([call.kwargs["knowledgeBaseId"] for call in self.kb.retrieve.call_args_list],
-                         ["EXAMPLE001", "EXAMPLE004"])
-        self.bedrock.converse.assert_called_once()
-        context = self.bedrock.converse.call_args.kwargs["messages"][-1]["content"][1]["text"]
-        self.assertIn('["first KB", "second KB", "first file", "second file"]', context)
+        self.kb.retrieve.assert_called_once()
+        self.assertEqual(self.kb.retrieve.call_args.kwargs["knowledgeBaseId"], "EXAMPLE004")
+        open_file.assert_called_once_with("/mnt/two/second.txt", encoding="utf-8")
+        self.assertEqual(gateway.call_args.args[-1], "second___get_department_info")
+        self.assertEqual(self.bedrock.converse.call_count, 2)
+        results = self.bedrock.converse.call_args.kwargs["messages"][-1]["content"]
+        self.assertEqual([r["toolResult"]["content"][0]["json"] for r in results],
+                         [{"text": "second file"}, {"excerpts": ["reference"]}, {"department": "sales"}])
+
+    def test_invalid_model_tool_request_fails_before_any_tool_executes(self):
+        calls = [{"toolUse": {"name": name, "toolUseId": name, "input": arguments}}
+                 for name, arguments in (("search_kb_1", {}), ("read_file_1", {"path": "/etc/passwd"}))]
+        self.bedrock.converse.return_value = {
+            "stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": calls}},
+        }
+        cfg = {**self.cfg, "CONTEXT_FILE": "/mnt/one/first.txt"}
+        with patch.object(runtime.boto3, "Session", return_value=self.session), patch("builtins.open") as open_file:
+            self.assertEqual(runtime.run({**self.call, "newConversation": True}, cfg)["error"], "UPSTREAM_FAILURE")
+        open_file.assert_not_called()
+        self.kb.retrieve.assert_not_called()
 
     def test_read_or_commit_failure_is_not_an_empty_history_success(self):
         self.ddb.get_item.side_effect = OSError("sensitive output")
         with patch.object(runtime.boto3, "Session", return_value=self.session), \
-                patch.object(runtime, "department_tools", return_value=[]), \
+                patch.object(runtime, "department_tool"), \
                 self.assertLogs(runtime.LOG, level="INFO") as logs:
             failed = runtime.run(self.call, self.cfg)
             self.assertEqual(failed, {"ok": False, "error": "UPSTREAM_FAILURE"})

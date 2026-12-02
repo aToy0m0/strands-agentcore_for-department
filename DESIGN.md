@@ -34,11 +34,15 @@ GenUの実装は、認証済みの主体と会話の紐付け、DynamoDBでの�
 
 V2 microVM ARM64で、CFnの PlatformVersion と FilesystemConfigurations[].S3BucketMount に既存一般用途バケット、固定プレフィックス、固有の `/mnt/<名前>` を各マウントに渡す。1部署あたりAWSの上限である5件まで指定できる。AWS API側の対応項目は platformVersion と filesystemConfigurations[].s3BucketMount。
 
-IAMは対象プレフィックスの ListBucket と配下の GetObject を許可し、別バケット・別プレフィックス・書き込みを明示拒否する。SSE-KMS時は設定した既存鍵のDecryptをリージョン内のS3経由に限定する。ListBucketのprefix条件はHeadBucketにも影響し得るため、実環境の疎通時にコールドマウントを確認する。バケットごとの許可プレフィックスを一覧制御でまとめ、同じバケットの別マウントも使えるようにする。Runtimeは各マウントに任意で指定した固定 `contextFile` の先頭2,000文字を推論の資料に加える。
+IAMは対象プレフィックスの ListBucket と配下の GetObject を許可し、別バケット・別プレフィックス・書き込みを明示拒否する。SSE-KMS時は設定した既存鍵のDecryptをリージョン内のS3経由に限定する。ListBucketのprefix条件はHeadBucketにも影響し得るため、実環境の疎通時にコールドマウントを確認する。バケットごとの許可プレフィックスを一覧制御でまとめ、同じバケットの別マウントも使えるようにする。Runtimeはモデルが選んだ固定 `contextFile` だけを読み、先頭2,000文字をツール結果にする。マウント自体はセッション初期化時に行う。
 
-同じリージョン・アカウントの既存KBを部署ごとに最大5件指定し、Retrieveを対応ARNに限定する。Runtimeは設定順に各KBを検索して最大3件ずつ取得し、固定ファイルや他の資料と合わせて1回の推論に渡す。検索の失敗や実行期限到達は呼び出しエラーとして扱う。RetrieveAndGenerateはKB単位のリソース制約を指定できない。初期の推論は同一リージョンのAmazon Nova Liteを非ストリームのConverseで呼ぶ。KBの取り込み内容は所有者が確認する。[CFn Runtime](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrockagentcore-runtime.html) [Runtimeファイルシステム](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html) [Bedrock IAM認可表](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html) [Nova Lite提供リージョン](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)
+同じリージョン・アカウントの既存KBを部署ごとに最大5件指定し、Retrieveを対応ARNに限定する。選択したKBから最大3件を検索する。検索の失敗や実行期限到達は呼び出しエラーとして扱う。RetrieveAndGenerateはKB単位のリソース制約を指定できない。初期の推論は同一リージョンのAmazon Nova Liteを非ストリームのConverseで呼ぶ。KBの取り込み内容は所有者が確認する。[CFn Runtime](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrockagentcore-runtime.html) [Runtimeファイルシステム](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html) [Bedrock IAM認可表](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html) [Nova Lite提供リージョン](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)
 
 通常構成は重複する固定プレフィックスとKB IDを拒否する。承認された合成データの検証に限り、`environment: verification` と `allowSharedVerificationData: true` の両方を指定すると、部署間で同一の固定プレフィックスとKBを参照できる。同じ部署内の再指定と親子プレフィックスの重なりは、検証環境でも拒否する。Runtime・ロール・署名鍵・会話の分離は維持する。
+
+## モデルによる資料とツールの選択
+
+Runtimeは最初のConverseに質問と会話履歴、部署に許可済みのツール定義を渡す。モデルが回答した場合はそのまま履歴を保存する。モデルがツールを選んだ場合だけ、許可済みのKB、固定のS3ファイル、またはGatewayターゲットを呼び出す。KB検索は元の質問を使い、モデルからリソースID・パス・任意の引数は受け取らない。ツール結果を次のConverseに渡し、2ラウンド・合計5操作・既存の同期期限の範囲で回答を得る。上限超過や不正なツール要求はエラーにする。[Amazon Novaのツール結果形式](https://docs.aws.amazon.com/nova/latest/userguide/tool-use-results.html)
 
 ## 共有Gatewayのツール認可
 
@@ -50,7 +54,7 @@ IAMは対象プレフィックスの ListBucket と配下の GetObject を許可
 
 ## 管理とコスト
 
-オプションの `costControl` は全Runtimeで共有するBedrock推論費用の月次ソフト上限です。UTC月次行の強整合読み取りで判定し、Converseの入力・出力トークン数から整数のnano USDに換算します。部署とセッションに限定した利用イベントの条件付き登録と月次総額の加算を同じDynamoDBトランザクションで実行します。使用量が不明な場合はエラーを返して、会話履歴へ成功ターンを保存しません。台帳にはプロンプトや回答を入れません。 [上限と運用](docs/operations.md#推論費用の月次上限)
+オプションの `costControl` は全Runtimeで共有するBedrock推論費用の月次ソフト上限です。各Converseの前にUTC月次行を強整合で読み、実行後に実測した入出力トークンを整数のnano USDに換算します。1回のHTTP呼び出しで推論が複数回あっても、各推論の使用量を別々に計上します。部署とセッションに限定した利用イベントの条件付き登録と月次総額の加算を同じDynamoDBトランザクションで実行します。使用量が不明な場合はエラーを返して、会話履歴へ成功ターンを保存しません。台帳にはプロンプトや回答を入れません。 [上限と運用](docs/operations.md#推論費用の月次上限)
 
 初期のLambdaは4個。認証、同期起動、初期ツール、既定Runtimeログ保持設定を個別ロールで動かす。DynamoDBはキー台帳と会話用を各1つ、AgentCore Gatewayと初期ターゲットは各1つ。API、Gateway、機密データテーブルを分けて権限を管理する。全管理対象と既存参照は [リソース一覧](docs/resources.md) を参照。
 

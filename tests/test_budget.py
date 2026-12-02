@@ -75,10 +75,10 @@ class CostControlTests(unittest.TestCase):
         kb.retrieve.return_value = {"retrievalResults": []}
         payload = {"prompt": "test", "deadline": int(time.time()) + 25, "requestId": "request",
                    "historySession": "a" * 64, "newConversation": True}
-        base = {"output": {"message": {"content": [{"text": "answer"}]}}}
+        base = {"stopReason": "end_turn", "output": {"message": {"content": [{"text": "answer"}]}}}
         context = {"dynamodb": db, "bedrock-agent-runtime": kb, "bedrock-runtime": model}
         with patch.object(runtime, "client", side_effect=lambda _s, service, *_: context[service]), \
-                patch.object(runtime, "department_tools", return_value=[]), patch.object(runtime, "append") as append:
+                patch.object(runtime, "append") as append:
             db.get_item.return_value = {"Item": {"spentNanoUsd": {"N": str(BUDGET_SETTINGS["limit"])}}}
             self.assertEqual(runtime.run(payload, ENV)["error"], "MODEL_BUDGET_EXCEEDED")
             model.converse.assert_not_called()
@@ -92,6 +92,29 @@ class CostControlTests(unittest.TestCase):
             self.assertEqual(db.transact_write_items.call_args.kwargs["TransactItems"][1]["Update"]
                              ["ExpressionAttributeValues"][":cost"], {"N": "300"})
             append.assert_called_once()
+
+
+    def test_each_converse_is_budgeted_with_a_distinct_usage_event(self):
+        db, kb, model = Mock(), Mock(), Mock()
+        payload = {"prompt": "test", "deadline": int(time.time()) + 25, "requestId": "request",
+                   "historySession": "a" * 64, "newConversation": True}
+        call = {"toolUse": {"name": "search_kb_1", "toolUseId": "kb", "input": {}}}
+        usage = {"inputTokens": 1, "outputTokens": 1}
+        model.converse.side_effect = [
+            {"stopReason": "tool_use", "usage": usage, "output": {"message": {"role": "assistant", "content": [call]}}},
+            {"stopReason": "end_turn", "usage": usage, "output": {"message": {"content": [{"text": "answer"}]}}},
+        ]
+        db.get_item.return_value = {}
+        kb.retrieve.return_value = {"retrievalResults": []}
+        context = {"dynamodb": db, "bedrock-agent-runtime": kb, "bedrock-runtime": model}
+        with patch.object(runtime, "client", side_effect=lambda _s, service, *_: context[service]), \
+                patch.object(runtime, "append") as append:
+            self.assertTrue(runtime.run(payload, ENV)["ok"])
+        self.assertEqual(db.get_item.call_count, 2)
+        keys = [txn.kwargs["TransactItems"][0]["Put"]["Item"]["pk"]["S"]
+                for txn in db.transact_write_items.call_args_list]
+        self.assertEqual(len(set(keys)), 2)
+        append.assert_called_once()
 
 
 if __name__ == "__main__":
