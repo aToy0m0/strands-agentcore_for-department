@@ -123,7 +123,7 @@
         <mxCell id="lambda-zip" value="&lt;b&gt;Lambda ZIP&lt;/b&gt;&lt;br&gt;S3 キーと VersionId を固定" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="deployment-assets">
           <mxGeometry as="geometry" x="169" y="61" width="192" height="60" />
         </mxCell>
-        <mxCell id="runtime-codezip" value="&lt;b&gt;Runtime CodeZip（Python 3.12）&lt;/b&gt;&lt;br&gt;S3 キーと VersionId を固定" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="deployment-assets">
+        <mxCell id="runtime-codezip" value="&lt;b&gt;Runtime CodeZip（Python 3.14）&lt;/b&gt;&lt;br&gt;S3 キーと VersionId を固定" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="deployment-assets">
           <mxGeometry as="geometry" x="380" y="61" width="227" height="60" />
         </mxCell>
       </root>
