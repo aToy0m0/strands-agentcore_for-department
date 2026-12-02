@@ -85,9 +85,9 @@ sequenceDiagram
     end
     A->>A: 部署別PythonでStrands Agentを組み立てる
     loop 回答が確定するまで（Converse最大3回）
-        opt 費用上限が有効
-            A->>B: 設定済み上限に対応するUTC月次累計を強整合で読む
-            B-->>A: 累積推論費用
+        opt 推論費用の計測が有効
+            A->>B: 全体・当該Runtimeの上限設定と必要なUTC月次累計を強整合で読む
+            B-->>A: 設定値と累積推論費用
             break 部署Runtime別または全体の月次上限に到達
                 A-->>L: MODEL_BUDGET_EXCEEDED
                 L-->>H: 429

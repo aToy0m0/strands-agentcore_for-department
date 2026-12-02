@@ -1,0 +1,4 @@
+{
+  "pk": {"S": "LIMIT#RUNTIME#sales"},
+  "limitNanoUsd": {"N": "3000000000"}
+}

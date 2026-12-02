@@ -12,7 +12,7 @@ from botocore.exceptions import ClientError
 import generate
 from app import budget, runtime
 
-CONFIG = {"monthlyLimitUsd": "15", "inputUsdPerMillion": "0.06", "outputUsdPerMillion": "0.24"}
+CONFIG = {"inputUsdPerMillion": "0.06", "outputUsdPerMillion": "0.24"}
 ENV = {"CONVERSATIONS_TABLE": "conversations", "BUDGET_TABLE": "budget", "DEPARTMENT": "sales",
        "MODEL_ID": "amazon.nova-lite-v1:0", "KB_ID": "TESTKB0001",
        "BUDGET_SETTINGS": json.dumps(budget.settings(CONFIG))}
@@ -22,18 +22,37 @@ NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 class CostControlTests(unittest.TestCase):
     def test_decimal_settings_require_positive_exact_rates(self):
-        self.assertEqual(BUDGET_SETTINGS, {"limit": 15_000_000_000, "inputRate": 60, "outputRate": 240})
+        self.assertEqual(BUDGET_SETTINGS, {"inputRate": 60, "outputRate": 240})
         for value in ("0", "-1", "NaN", "0.0001", 0.06):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 budget.settings({**CONFIG, "inputUsdPerMillion": value})
 
-    def test_threshold_is_strongly_consistent(self):
+    def test_limits_are_reread_and_isolated_by_runtime(self):
         db = Mock()
-        db.get_item.return_value = {"Item": {"spentNanoUsd": {"N": "17"}}}
-        budget.assert_can_invoke(db, "budget", "MONTH#2026-12", 18)
-        self.assertTrue(db.get_item.call_args.kwargs["ConsistentRead"])
-        with self.assertRaises(budget.BudgetExceeded):
-            budget.assert_can_invoke(db, "budget", "MONTH#2026-12", 17)
+        month = "MONTH#2026-12"
+        sales = "LIMIT#RUNTIME#sales"
+        usage = "RUNTIME#sales#" + month
+        rows = {sales: {"limitNanoUsd": {"N": "18"}}, usage: {"spentNanoUsd": {"N": "17"}}}
+        db.get_item.side_effect = lambda **kw: {"Item": rows[kw["Key"]["pk"]["S"]]} if kw["Key"]["pk"]["S"] in rows else {}
+        budget.assert_can_invoke(db, "budget", month, "sales")
+        rows[sales]["limitNanoUsd"]["N"] = "17"
+        with self.assertRaisesRegex(budget.BudgetExceeded, sales):
+            budget.assert_can_invoke(db, "budget", month, "sales")
+        budget.assert_can_invoke(db, "budget", month, "support")
+        rows["LIMIT#GLOBAL"] = {"limitNanoUsd": {"N": "0"}}
+        with self.assertRaisesRegex(budget.BudgetExceeded, "LIMIT#GLOBAL"):
+            budget.assert_can_invoke(db, "budget", month, "support")
+        for call in db.get_item.call_args_list:
+            self.assertTrue(call.kwargs["ConsistentRead"])
+
+    def test_bad_limit_is_rejected_instead_of_treated_as_unlimited(self):
+        db = Mock()
+        for item in ({}, {"limitNanoUsd": {"S": "3"}}, {"limitNanoUsd": {"N": "-1"}},
+                     {"limitNanoUsd": {"N": "0.5"}}):
+            with self.subTest(item=item):
+                db.get_item.return_value = {"Item": item}
+                with self.assertRaises(budget.InvalidBudgetLimit):
+                    budget.assert_can_invoke(db, "budget", "MONTH#2026-12", "sales")
 
     def test_cost_and_duplicate_are_atomic(self):
         db = Mock()
@@ -75,30 +94,31 @@ class CostControlTests(unittest.TestCase):
 
     def test_runtime_limit_validation_and_iam_scope(self):
         cfg = generate.load_config(Path(__file__).parents[1] / "config.example.json")
+        cfg["costControl"] = {**CONFIG, "monthlyLimitUsd": "15"}
+        with self.assertRaisesRegex(ValueError, "LIMIT#GLOBAL"):
+            generate.stack(cfg)
+        cfg["costControl"] = CONFIG
         runtime_settings = cfg["departments"]["sales"]["runtimeSettings"]
         runtime_settings["monthlyLimitUsd"] = "3"
-        with self.assertRaisesRegex(ValueError, "requires costControl"):
+        with self.assertRaisesRegex(ValueError, "LIMIT#RUNTIME#sales"):
             generate.stack(cfg)
-        cfg["costControl"] = {k: v for k, v in CONFIG.items() if k != "monthlyLimitUsd"}
-        for invalid in ("0", ".3", True, None, "0.0000000001"):
-            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "sales.monthlyLimitUsd"):
-                runtime_settings["monthlyLimitUsd"] = invalid
-                generate.stack(cfg)
-        runtime_settings["monthlyLimitUsd"] = "3"
+        del runtime_settings["monthlyLimitUsd"]
         resources = generate.stack(cfg)["Resources"]
         for department in ("Sales", "Support"):
             prefix = f"Department{department}"
             env = resources[prefix + "Runtime"]["Properties"]["EnvironmentVariables"]
-            limits = json.loads(env["BUDGET_SETTINGS"])
-            self.assertNotIn("limit", limits)
-            self.assertEqual(limits.get("runtimeLimit"), 3_000_000_000 if department == "Sales" else None)
+            self.assertEqual(json.loads(env["BUDGET_SETTINGS"]), BUDGET_SETTINGS)
             statements = resources[prefix + "SessionPolicy"]["Properties"]["PolicyDocument"]["Statement"]
             ledger = [item for item in statements if item["Resource"] == generate.att("BudgetLedger")]
             month = f"RUNTIME#{department.lower()}#MONTH#????-??"
             read_keys = {key for item in ledger if item["Action"] == "dynamodb:GetItem"
                          for key in item["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]}
             usage_key = "USAGE#" + department.lower() + "#${aws:AgentCoreRuntimeSourceSid}#*"
-            self.assertEqual(read_keys, {usage_key, month} if department == "Sales" else {usage_key})
+            limit = f"LIMIT#RUNTIME#{department.lower()}"
+            self.assertEqual(read_keys, {usage_key, month, "MONTH#????-??", "LIMIT#GLOBAL", limit})
+            write_keys = {key for item in ledger if item["Action"] != "dynamodb:GetItem"
+                          for key in item["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]}
+            self.assertEqual(write_keys, {usage_key, month, "MONTH#????-??"})
             self.assertEqual(next(item["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]
                                   for item in ledger if item["Action"] == "dynamodb:UpdateItem"),
                              ["MONTH#????-??", month])
@@ -114,20 +134,18 @@ class CostControlTests(unittest.TestCase):
         with patch.object(runtime.boto3, "Session", return_value=session), \
                 patch.object(runtime, "client", side_effect=lambda _s, service, *_: context[service]), \
                 patch.object(runtime, "append") as append:
-            db.get_item.return_value = {"Item": {"spentNanoUsd": {"N": str(BUDGET_SETTINGS["limit"])}}}
+            db.get_item.return_value = {"Item": {"limitNanoUsd": {"N": "0"}}}
             self.assertEqual(runtime.run(payload, ENV)["error"], "MODEL_BUDGET_EXCEEDED")
-            limits = {**BUDGET_SETTINGS, "runtimeLimit": 10}
-            scoped_env = {**ENV, "BUDGET_SETTINGS": json.dumps(limits)}
-            db.get_item.return_value = {}
-            db.get_item.side_effect = [
-                {"Item": {"spentNanoUsd": {"N": "9"}}},
-                {"Item": {"spentNanoUsd": {"N": "10"}}},
-            ]
-            self.assertEqual(runtime.run(payload, scoped_env)["error"], "MODEL_BUDGET_EXCEEDED")
+            db.get_item.side_effect = [{}, {"Item": {"limitNanoUsd": {"N": "10"}}},
+                                       {"Item": {"spentNanoUsd": {"N": "10"}}}]
+            self.assertEqual(runtime.run(payload, ENV)["error"], "MODEL_BUDGET_EXCEEDED")
             self.assertTrue(db.get_item.call_args.kwargs["Key"]["pk"]["S"].startswith("RUNTIME#sales#MONTH#"))
+            db.get_item.side_effect = None
+            db.get_item.return_value = {"Item": {"limitNanoUsd": {"N": "-1"}}}
+            self.assertEqual(runtime.run(payload, ENV)["error"], "UPSTREAM_FAILURE")
             model.converse.assert_not_called()
             kb.retrieve.assert_not_called()
-            db.get_item.side_effect = None
+            db.get_item.return_value = {}
             model.converse.return_value = copy.deepcopy(base)
             self.assertEqual(runtime.run(payload, ENV)["error"], "MODEL_USAGE_UNAVAILABLE")
             append.assert_not_called()
@@ -156,7 +174,7 @@ class CostControlTests(unittest.TestCase):
                 patch.object(runtime, "client", side_effect=lambda _s, service, *_: context[service]), \
                 patch.object(runtime, "append") as append:
             self.assertTrue(runtime.run(payload, ENV)["ok"])
-        self.assertEqual(db.get_item.call_count, 2)
+        self.assertEqual(db.get_item.call_count, 4)
         keys = [txn.kwargs["TransactItems"][0]["Put"]["Item"]["pk"]["S"]
                 for txn in db.transact_write_items.call_args_list]
         self.assertEqual(len(set(keys)), 2)

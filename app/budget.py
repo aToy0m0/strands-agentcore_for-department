@@ -8,7 +8,7 @@ from botocore.exceptions import ClientError
 
 from .contracts import canonical
 
-NANO_USD = 1_000_000_000
+GLOBAL_LIMIT_KEY = "LIMIT#GLOBAL"
 EVENT_RETENTION_SECONDS = 180 * 86400
 RATE_FIELDS = ("inputUsdPerMillion", "outputUsdPerMillion")
 
@@ -21,27 +21,22 @@ class UsageUnavailable(ValueError):
     """The model response did not include valid token usage."""
 
 
-def decimal_amount(value, name, precision, scale):
-    if not isinstance(value, str) or not re.fullmatch(rf"[0-9]{{1,9}}(?:\.[0-9]{{1,{precision}}})?", value):
-        raise ValueError(f"{name} must be a positive decimal string with up to {precision} fractional digits")
-    amount = int(Decimal(value) * scale)
+def token_rate(value, name):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,3})?", value):
+        raise ValueError(f"{name} must be a positive decimal string with up to 3 fractional digits")
+    amount = int(Decimal(value) * 1000)
     if amount <= 0:
         raise ValueError(f"{name} must be positive")
     return amount
 
 
-def monthly_limit(value, name):
-    return decimal_amount(value, name, 9, NANO_USD)
-
-
 def settings(value):
-    if type(value) is not dict or not set(RATE_FIELDS) <= set(value) <= {*RATE_FIELDS, "monthlyLimitUsd"}:
-        raise ValueError("costControl requires inputUsdPerMillion and outputUsdPerMillion; monthlyLimitUsd is optional")
-    amounts = {rate: decimal_amount(value[name], f"costControl.{name}", 3, 1000)
-               for name, rate in zip(RATE_FIELDS, ("inputRate", "outputRate"))}
-    if "monthlyLimitUsd" in value:
-        amounts["limit"] = monthly_limit(value["monthlyLimitUsd"], "costControl.monthlyLimitUsd")
-    return amounts
+    if type(value) is dict and "monthlyLimitUsd" in value:
+        raise ValueError("move costControl.monthlyLimitUsd to the BudgetLedger LIMIT#GLOBAL row before deployment")
+    if type(value) is not dict or set(value) != set(RATE_FIELDS):
+        raise ValueError("costControl requires inputUsdPerMillion and outputUsdPerMillion")
+    return {rate: token_rate(value[name], f"costControl.{name}")
+            for name, rate in zip(RATE_FIELDS, ("inputRate", "outputRate"))}
 
 
 def month_key(now):
@@ -52,10 +47,34 @@ def runtime_month_key(department, month):
     return f"RUNTIME#{department}#{month}"
 
 
-def assert_can_invoke(ddb, table, month, limit):
-    row = ddb.get_item(TableName=table, Key={"pk": {"S": month}}, ConsistentRead=True).get("Item")
-    if row and int(row["spentNanoUsd"]["N"]) >= limit:
-        raise BudgetExceeded("monthly model usage reached the configured limit")
+def runtime_limit_key(department):
+    return f"LIMIT#RUNTIME#{department}"
+
+
+class InvalidBudgetLimit(ValueError):
+    """A limit item must contain a non-negative integer number of nano USD."""
+
+
+def read_row(ddb, table, key):
+    return ddb.get_item(TableName=table, Key={"pk": {"S": key}}, ConsistentRead=True).get("Item")
+
+
+def assert_can_invoke(ddb, table, month, department):
+    for limit_key, usage_key in ((GLOBAL_LIMIT_KEY, month),
+                                 (runtime_limit_key(department), runtime_month_key(department, month))):
+        limit_row = read_row(ddb, table, limit_key)
+        if limit_row is None:
+            continue
+        raw = limit_row.get("limitNanoUsd", {}).get("N")
+        if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,18}", raw):
+            raise InvalidBudgetLimit(limit_key)
+        limit = int(raw)
+        if limit == 0:
+            raise BudgetExceeded(limit_key)
+        usage_row = read_row(ddb, table, usage_key)
+        spent = int(usage_row["spentNanoUsd"]["N"]) if usage_row is not None else 0
+        if spent >= limit:
+            raise BudgetExceeded(limit_key)
 
 
 def record_usage(ddb, table, month, department, session_id, request_id,
