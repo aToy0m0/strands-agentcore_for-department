@@ -30,7 +30,8 @@
         {
           "bucket": "example-department-data",
           "prefix": "sales-archive/",
-          "mountPath": "/mnt/archive"
+          "mountPath": "/mnt/archive",
+          "contextFile": "sales-notes.txt"
         }
       ],
       "knowledgeBaseDescriptions": {

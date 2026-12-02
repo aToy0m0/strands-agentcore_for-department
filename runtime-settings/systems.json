@@ -1,1 +1,7 @@
-{"telemetry": {"enabled": false}}
+{
+  "telemetry": {
+    "enabled": false,
+    "logGroup": "/example/agentcore-otel",
+    "logStream": "systems"
+  }
+}

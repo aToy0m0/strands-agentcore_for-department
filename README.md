@@ -8,7 +8,7 @@ API Gateway の HTTP API は Lambda オーソライザーでシステム別キ�
 
 Runtime は会話履歴を DynamoDB に保存し、同じ会話 ID で呼び出されたときに読み込みます。各ターンは保存から 7 日で参照対象外になり、DynamoDB TTL が期限切れの項目を自動削除します。
 
-部署ごとに複数の既存Knowledge BaseとS3プレフィックスを設定できます。モデルが必要と判断したKB・ファイル・GatewayツールだけをRuntimeが呼び出します。設定例では営業部に2組の参照先を指定しています。[設定と運用](docs/operations.md#部署の資料参照を設定する)
+部署ごとに複数の既存Knowledge BaseとS3プレフィックスを設定できます。モデルが必要と判断したKB・ファイル・GatewayツールだけをRuntimeが呼び出します。設定例では営業部にKBとS3マウントを各2件指定し、マウントしたテキストをツール候補に加えています。[設定と運用](docs/operations.md#部署の資料参照を設定する)
 
 Strandsのエージェントは部署ごとのPythonファイルで定義します。[営業部](agents/sales.py)、[サポート部](agents/support.py)、[システム部](agents/systems.py)の `create_agent()` で、システムプロンプトや動作を編集できます。共通のリクエスト処理は [app/runtime.py](app/runtime.py) にあります。
 
