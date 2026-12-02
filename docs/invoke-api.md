@@ -44,7 +44,7 @@ JSONオブジェクトの本文全体はUTF-8で32 KiB以下です。上記以�
 | `403` | Gatewayの認証拒否、または `FORBIDDEN` | キーと期限・失効、許可部署とデプロイ済み部署IDを確認 |
 | `404` | `CONVERSATION_NOT_FOUND` | 同じシステムと部署の会話IDか確認。有効な履歴がなければ新規開始 |
 | `409` | `CONVERSATION_BUSY`、`CONVERSATION_CONFLICT` | 同じ会話への並行送信を止め、先行処理の結果を確認 |
-| `429` | `MODEL_BUDGET_EXCEEDED` | 月次の推論費用上限。自動再送を止め、運用担当に確認 |
+| `429` | `MODEL_BUDGET_EXCEEDED` | 部署Runtime別または全体の月次推論費用上限。自動再送を止め、運用担当に確認 |
 | `502` | `RUNTIME_INVOCATION_FAILED`、`OUTCOME_UNKNOWN`、`UPSTREAM_FAILURE`、Runtime側の `INVALID_REQUEST` | `requestId` で起動、推論、履歴保存の結果を確認 |
 | `503` | `INVOCATION_PAUSED` | 受付再開後に必要なリクエストだけを手動で送信 |
 | `504` | `INVOCATION_DEADLINE`、`RUNTIME_DEADLINE`、`RUNTIME_TIMEOUT` | `requestId` と時刻で、処理や保存の結果を確認 |

@@ -9,10 +9,11 @@
 | [デプロイと運用](operations.md) | ZIPの版と暗号化、AWSでの作成・削除・キー台帳再利用の検証結果、疎通手順 |
 | [システム別キーの運用](key-operations.md) | キーの発行、DynamoDB登録、ローテーション、部署追加、失効 |
 | [部署Runtimeの呼び出しAPI](invoke-api.md) | Pleasanter／Python向けのリクエスト、応答、接続例 |
-| [部署Runtimeのシーケンス仕様](sequences.md) | API Gatewayの受付、Runtimeの起動、月次上限の判定・使用量の記録、モデルによる資料・ツールの選択、共有Gatewayの認可 |
+| [部署Runtimeのシーケンス仕様](sequences.md) | API Gatewayの受付、Runtimeの起動、部署Runtime別・全体の月次上限の判定と使用量の記録、モデルによる資料・ツールの選択、共有Gatewayの認可 |
 | [部署別のOpenTelemetry](telemetry.md) | OTelの設定とCloudWatchでの確認 |
 | [営業部のRuntime設定例](../runtime-settings/sales.json) | OTelの初期設定 |
 | [サポート部のRuntime設定例](../runtime-settings/support.json) | OTelの初期設定 |
+| [部署別の月次上限の設定例](../runtime-settings/sales-budget.example.json) | 営業部Runtimeの推論費用上限と、無効のOTel設定 |
 | [システム部のRuntime設定例](../runtime-settings/systems.json) | 架空の送信先を含む、既定で無効なOTel設定 |
 | [リソース一覧](resources.md) | サンプルから生成した管理リソースと既存参照 |
 | [AWS 費用の概算](cost-estimate.md) | 固定費、利用料、配布ZIP保管費の見積もり、推論費用の上限 |

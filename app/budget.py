@@ -1,4 +1,4 @@
-"""Application-wide monthly Bedrock inference budget in integer nano USD."""
+"""Monthly Bedrock inference budgets in integer nano USD."""
 import hashlib
 import re
 from datetime import datetime, timezone
@@ -10,7 +10,7 @@ from .contracts import canonical
 
 NANO_USD = 1_000_000_000
 EVENT_RETENTION_SECONDS = 180 * 86400
-FIELDS = ("monthlyLimitUsd", "inputUsdPerMillion", "outputUsdPerMillion")
+RATE_FIELDS = ("inputUsdPerMillion", "outputUsdPerMillion")
 
 
 class BudgetExceeded(ValueError):
@@ -21,23 +21,35 @@ class UsageUnavailable(ValueError):
     """The model response did not include valid token usage."""
 
 
+def decimal_amount(value, name, precision, scale):
+    if not isinstance(value, str) or not re.fullmatch(rf"[0-9]{{1,9}}(?:\.[0-9]{{1,{precision}}})?", value):
+        raise ValueError(f"{name} must be a positive decimal string with up to {precision} fractional digits")
+    amount = int(Decimal(value) * scale)
+    if amount <= 0:
+        raise ValueError(f"{name} must be positive")
+    return amount
+
+
+def monthly_limit(value, name):
+    return decimal_amount(value, name, 9, NANO_USD)
+
+
 def settings(value):
-    if type(value) is not dict or set(value) != set(FIELDS):
-        raise ValueError("costControl requires monthlyLimitUsd, inputUsdPerMillion and outputUsdPerMillion")
-    amounts = []
-    for name, precision, scale in zip(FIELDS, (9, 3, 3), (NANO_USD, 1000, 1000)):
-        raw = value[name]
-        if not isinstance(raw, str) or not re.fullmatch(rf"[0-9]{{1,9}}(?:\.[0-9]{{1,{precision}}})?", raw):
-            raise ValueError(f"costControl.{name} must be a positive decimal string with up to {precision} fractional digits")
-        amount = int(Decimal(raw) * scale)
-        if amount <= 0:
-            raise ValueError(f"costControl.{name} must be positive")
-        amounts.append(amount)
-    return dict(zip(("limit", "inputRate", "outputRate"), amounts))
+    if type(value) is not dict or not set(RATE_FIELDS) <= set(value) <= {*RATE_FIELDS, "monthlyLimitUsd"}:
+        raise ValueError("costControl requires inputUsdPerMillion and outputUsdPerMillion; monthlyLimitUsd is optional")
+    amounts = {rate: decimal_amount(value[name], f"costControl.{name}", 3, 1000)
+               for name, rate in zip(RATE_FIELDS, ("inputRate", "outputRate"))}
+    if "monthlyLimitUsd" in value:
+        amounts["limit"] = monthly_limit(value["monthlyLimitUsd"], "costControl.monthlyLimitUsd")
+    return amounts
 
 
 def month_key(now):
     return now.astimezone(timezone.utc).strftime("MONTH#%Y-%m")
+
+
+def runtime_month_key(department, month):
+    return f"RUNTIME#{department}#{month}"
 
 
 def assert_can_invoke(ddb, table, month, limit):
@@ -66,9 +78,10 @@ def record_usage(ddb, table, month, department, session_id, request_id,
             {"Put": {"TableName": table,
                      "Item": {**event, "expiresAt": {"N": str(int(now.timestamp()) + EVENT_RETENTION_SECONDS)}},
                      "ConditionExpression": "attribute_not_exists(pk)"}},
-            {"Update": {"TableName": table, "Key": {"pk": {"S": month}},
-                        "UpdateExpression": "ADD spentNanoUsd :cost",
-                        "ExpressionAttributeValues": {":cost": {"N": str(cost)}}}},
+            *[{"Update": {"TableName": table, "Key": {"pk": {"S": key}},
+                          "UpdateExpression": "ADD spentNanoUsd :cost",
+                          "ExpressionAttributeValues": {":cost": {"N": str(cost)}}}}
+              for key in (month, runtime_month_key(department, month))],
         ])
     except ClientError as exc:
         reasons = exc.response.get("CancellationReasons", [])

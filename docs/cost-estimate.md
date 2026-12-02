@@ -1,6 +1,6 @@
 # AWS 費用の概算
 
-Bedrockの入出力トークン費用を全部署共通で抑えるには、任意の[推論費用の月次上限](operations.md#推論費用の月次上限)を設定します。台帳を有効にするとDynamoDBの読み書き・保存費が加わります。Runtime、KB、Gatewayなどの費用はこの上限の集計範囲外です。
+Bedrockの入出力トークン費用を部署Runtime別または全部署共通で抑えるには、任意の[推論費用の月次上限](operations.md#推論費用の月次上限)を設定します。台帳を有効にするとDynamoDBの読み書き・保存費が加わります。Runtime、KB、Gatewayなどの費用はこの上限の集計範囲外です。
 
 基準は米国東部（バージニア北部）`us-east-1`、AWS 公開料金の確認日は 2026 年 12 月 1 日です。金額は USD、税・為替・割引・クレジット・無料枠の適用前です。日本の請求先には日本の消費税が適用されます。無料枠の残量はアカウントの利用状況で変わります。例として Lambda は月 100 万リクエストと 400,000 GB 秒、KMS は対象リクエスト月 20,000 件の無料枠があります。顧客管理 KMS 鍵の月額はリクエスト無料枠の対象外です。[AWS Free Tier](https://aws.amazon.com/free/) · [Lambda 料金](https://aws.amazon.com/lambda/pricing/) · [KMS 料金](https://aws.amazon.com/kms/pricing/) · [AWS の日本の税務情報](https://aws.amazon.com/tax-help/japan/)
 
@@ -33,6 +33,8 @@ Bedrockの入出力トークン費用を全部署共通で抑えるには、任�
 | **小計** | **KB、資料 S3、転送など下記の条件別費用を加える前** | **約 10.02** |
 
 読み書きの単位は実際のサイズに合わせます。たとえば 1 KB を超える会話ターンは DynamoDB の書き込み単位が増え、Query が読む範囲が広いと読み取り単位も増えます。セッションを再利用する場合、実測した session 全体の vCPU 秒・GB 秒を使い、毎回 60 秒のアイドルを重複計上しないようにします。無効なリクエストでも API Gateway や認証 Lambda など入口の処理費が生じ得ます。[DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/) · [AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/)
+
+推論費用の計測を有効にすると、Converse 1回につき、設定した上限ごとに強整合読み取りを1回加えます。使用量を記録できた各Converseでは、利用イベント・全体の月次行・部署別の月次行の計3項目をトランザクションで書き込みます。項目が各1 KB以下なら、合計6書き込みリクエスト単位です。保存費と合わせて上の小計に加えます。 [DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/)
 
 ## 既存の Knowledge Base と資料にかかる費用
 

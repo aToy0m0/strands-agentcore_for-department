@@ -16,7 +16,7 @@ from botocore.config import Config
 
 from .contracts import MAX_PROMPT, PROOF_HEADER, canonical, strict_json, text_bytes
 from .history import HistoryConflict, HistoryMissing, append, load
-from .budget import BudgetExceeded, UsageUnavailable, assert_can_invoke, month_key, record_usage
+from .budget import BudgetExceeded, UsageUnavailable, assert_can_invoke, month_key, record_usage, runtime_month_key
 from .proof import make
 from .strands_runtime import RequestModel, run_agent
 from .telemetry import RequestTelemetry
@@ -201,7 +201,9 @@ def run(payload, config=os.environ):
                 stage = "budget_check"
                 budget_at = datetime.now(timezone.utc)
                 month = month_key(budget_at)
-                assert_can_invoke(client(session, "dynamodb", deadline, 5), budget_table, month, budget["limit"])
+                for name, key in (("limit", month), ("runtimeLimit", runtime_month_key(department, month))):
+                    if name in budget:
+                        assert_can_invoke(client(session, "dynamodb", deadline, 5), budget_table, key, budget[name])
             stage = "model"
             LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)
 

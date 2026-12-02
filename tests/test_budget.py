@@ -40,13 +40,15 @@ class CostControlTests(unittest.TestCase):
         args = (db, "budget", budget.month_key(NOW), "sales", "a" * 64, "request",
                 "model", {"inputTokens": 100, "outputTokens": 20}, BUDGET_SETTINGS, NOW)
         budget.record_usage(*args)
-        put, update = db.transact_write_items.call_args.kwargs["TransactItems"]
+        put, global_update, runtime_update = db.transact_write_items.call_args.kwargs["TransactItems"]
         self.assertEqual(put["Put"]["ConditionExpression"], "attribute_not_exists(pk)")
         self.assertTrue(put["Put"]["Item"]["pk"]["S"].startswith(f"USAGE#sales#{'a' * 64}#"))
-        self.assertEqual(update["Update"]["ExpressionAttributeValues"][":cost"], {"N": "10800"})
+        for update, key in ((global_update, "MONTH#2026-12"), (runtime_update, "RUNTIME#sales#MONTH#2026-12")):
+            self.assertEqual(update["Update"]["Key"], {"pk": {"S": key}})
+            self.assertEqual(update["Update"]["ExpressionAttributeValues"][":cost"], {"N": "10800"})
         db.transact_write_items.side_effect = ClientError(
             {"Error": {"Code": "TransactionCanceledException"},
-             "CancellationReasons": [{"Code": "ConditionalCheckFailed"}, {"Code": "None"}]},
+             "CancellationReasons": [{"Code": "ConditionalCheckFailed"}, {"Code": "None"}, {"Code": "None"}]},
             "TransactWriteItems",
         )
         db.get_item.return_value = {"Item": put["Put"]["Item"]}
@@ -69,7 +71,37 @@ class CostControlTests(unittest.TestCase):
         policy = template["Resources"]["DepartmentSalesSessionPolicy"]["Properties"]["PolicyDocument"]["Statement"]
         entry = next(item for item in policy if item["Action"] == "dynamodb:UpdateItem")
         self.assertEqual(entry["Condition"]["StringEquals"]["dynamodb:EnclosingOperation"], "TransactWriteItems")
-        self.assertEqual(entry["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], ["MONTH#????-??"])
+        self.assertEqual(entry["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], ["MONTH#????-??", "RUNTIME#sales#MONTH#????-??"])
+
+    def test_runtime_limit_validation_and_iam_scope(self):
+        cfg = generate.load_config(Path(__file__).parents[1] / "config.example.json")
+        runtime_settings = cfg["departments"]["sales"]["runtimeSettings"]
+        runtime_settings["monthlyLimitUsd"] = "3"
+        with self.assertRaisesRegex(ValueError, "requires costControl"):
+            generate.stack(cfg)
+        cfg["costControl"] = {k: v for k, v in CONFIG.items() if k != "monthlyLimitUsd"}
+        for invalid in ("0", ".3", True, None, "0.0000000001"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "sales.monthlyLimitUsd"):
+                runtime_settings["monthlyLimitUsd"] = invalid
+                generate.stack(cfg)
+        runtime_settings["monthlyLimitUsd"] = "3"
+        resources = generate.stack(cfg)["Resources"]
+        for department in ("Sales", "Support"):
+            prefix = f"Department{department}"
+            env = resources[prefix + "Runtime"]["Properties"]["EnvironmentVariables"]
+            limits = json.loads(env["BUDGET_SETTINGS"])
+            self.assertNotIn("limit", limits)
+            self.assertEqual(limits.get("runtimeLimit"), 3_000_000_000 if department == "Sales" else None)
+            statements = resources[prefix + "SessionPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+            ledger = [item for item in statements if item["Resource"] == generate.att("BudgetLedger")]
+            month = f"RUNTIME#{department.lower()}#MONTH#????-??"
+            read_keys = {key for item in ledger if item["Action"] == "dynamodb:GetItem"
+                         for key in item["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]}
+            usage_key = "USAGE#" + department.lower() + "#${aws:AgentCoreRuntimeSourceSid}#*"
+            self.assertEqual(read_keys, {usage_key, month} if department == "Sales" else {usage_key})
+            self.assertEqual(next(item["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]
+                                  for item in ledger if item["Action"] == "dynamodb:UpdateItem"),
+                             ["MONTH#????-??", month])
 
     def test_runtime_stops_at_limit_and_records_real_usage_before_return(self):
         db, kb, model = Mock(), Mock(), Mock()
@@ -84,9 +116,18 @@ class CostControlTests(unittest.TestCase):
                 patch.object(runtime, "append") as append:
             db.get_item.return_value = {"Item": {"spentNanoUsd": {"N": str(BUDGET_SETTINGS["limit"])}}}
             self.assertEqual(runtime.run(payload, ENV)["error"], "MODEL_BUDGET_EXCEEDED")
+            limits = {**BUDGET_SETTINGS, "runtimeLimit": 10}
+            scoped_env = {**ENV, "BUDGET_SETTINGS": json.dumps(limits)}
+            db.get_item.return_value = {}
+            db.get_item.side_effect = [
+                {"Item": {"spentNanoUsd": {"N": "9"}}},
+                {"Item": {"spentNanoUsd": {"N": "10"}}},
+            ]
+            self.assertEqual(runtime.run(payload, scoped_env)["error"], "MODEL_BUDGET_EXCEEDED")
+            self.assertTrue(db.get_item.call_args.kwargs["Key"]["pk"]["S"].startswith("RUNTIME#sales#MONTH#"))
             model.converse.assert_not_called()
             kb.retrieve.assert_not_called()
-            db.get_item.return_value = {}
+            db.get_item.side_effect = None
             model.converse.return_value = copy.deepcopy(base)
             self.assertEqual(runtime.run(payload, ENV)["error"], "MODEL_USAGE_UNAVAILABLE")
             append.assert_not_called()

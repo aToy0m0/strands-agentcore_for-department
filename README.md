@@ -22,6 +22,6 @@ Strandsのエージェントは部署ごとのPythonファイルで定義しま�
 
 ## 資料
 
-全部署共通のBedrock推論費用にソフト上限を設ける場合は、[推論費用の月次上限](docs/operations.md#推論費用の月次上限)を設定します。追加リソースは[予算用DynamoDBテーブル1つ](docs/resources.md#コスト制御を有効にした場合)です。
+Bedrock推論費用に部署Runtime別または全部署共通のソフト上限を設ける場合は、[推論費用の月次上限](docs/operations.md#推論費用の月次上限)を設定します。追加リソースは[予算用DynamoDBテーブル1つ](docs/resources.md#コスト制御を有効にした場合)です。
 
 [資料一覧](docs/README.md)から、設計、運用、設定サンプル、費用と構成図を参照できます。業務システムを接続する場合は[呼び出しAPI](docs/invoke-api.md)と[キー運用手順](docs/key-operations.md)を参照してください。[デプロイと運用](docs/operations.md)に、CloudFormation YAMLの生成、Runtime・Lambda ZIPのビルド、ローカル検証、展開手順、保持したキー台帳の再利用をまとめています。

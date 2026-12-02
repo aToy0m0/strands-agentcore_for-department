@@ -322,7 +322,7 @@
         <mxCell id="budget-ledger-label" value="Amazon DynamoDB" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="234.0" y="873" width="162" height="34" />
         </mxCell>
-        <mxCell id="budget-ledger-detail" value="予算台帳（BudgetLedger）&lt;br&gt;全部署の月次総額・利用イベント" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
+        <mxCell id="budget-ledger-detail" value="予算台帳（BudgetLedger）&lt;br&gt;全体・部署別の月次累計と利用イベント" style="rounded=0;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;strokeColor=none;fillColor=#F2F3F3;fontFamily=Arial;fontColor=#232F3E;fontSize=12;spacing=5;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="187" y="907" width="256" height="45" />
         </mxCell>
         <mxCell id="read-write-budget" style="edgeStyle=none;html=1;rounded=0;strokeWidth=1.5;strokeColor=#16191F;endArrow=block;endFill=1;endSize=7;exitX=0;exitY=0.0625;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;startArrow=block;startFill=1;startSize=7;" edge="1" parent="1" source="runtime" target="budget-ledger">
@@ -333,7 +333,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="budget-text" value="費用上限が有効な場合&lt;br&gt;残額の確認と使用量の記録" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="budget-text" value="推論費用を計測する場合&lt;br&gt;残額の確認と使用量の記録" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="98" y="803" width="181" height="40" />
         </mxCell>
         <mxCell id="model" value="" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.bedrock;fillColor=#01A88D;strokeColor=#ffffff;aspect=fixed;html=1;" vertex="1" parent="1">

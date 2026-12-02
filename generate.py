@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from app.budget import settings as cost_settings
+from app.budget import monthly_limit, runtime_month_key, settings as cost_settings
 from app.contracts import DEPARTMENT, INITIAL_TARGET, INVOKE_TIMEOUT, PROOF_HEADER, ROUTE, TOOL_NAME
 from app.proof import GENERATION
 from app.contracts import strict_json
@@ -97,7 +97,6 @@ def load_config(path):
 
 
 def telemetry_destination(settings):
-    fields(settings, (), ("telemetry",))
     telemetry = settings.get("telemetry", {})
     fields(telemetry, (), ("enabled", "logGroup", "logStream"))
     enabled = telemetry.get("enabled", True)
@@ -140,7 +139,12 @@ def validate(cfg):
         legacy_mount = {"bucket", "prefix", "documentKeyId", "contextFile"}
         fields(item, ("label",), (*sorted(legacy_mount), "kb", "s3Mounts", "knowledgeBases",
                                   "keyGenerations", "signingGeneration", "knowledgeBaseDescriptions", "runtimeSettings"))
-        telemetry_destination(item.get("runtimeSettings", {}))
+        runtime_settings = item.get("runtimeSettings", {})
+        fields(runtime_settings, (), ("telemetry", "monthlyLimitUsd"))
+        telemetry_destination(runtime_settings)
+        if "monthlyLimitUsd" in runtime_settings:
+            check("costControl" in cfg, f"{dep}: runtime monthlyLimitUsd requires costControl token prices")
+            monthly_limit(runtime_settings["monthlyLimitUsd"], f"{dep}.monthlyLimitUsd")
         check(isinstance(item["label"], str) and 1 <= len(item["label"]) <= 40
               and item["label"].isprintable(), f"{dep}: invalid label")
         check(not (legacy_mount & item.keys()) if "s3Mounts" in item else {"bucket", "prefix"} <= item.keys(),
@@ -464,7 +468,11 @@ def stack(cfg):
             variables.update(OTEL_LOG_GROUP=log_group, OTEL_LOG_STREAM=log_stream, OTEL_AWS_REGION=cfg["region"],
                              OTEL_SERVICE_NAME=f"{project}-{dep}")
         if cost:
-            variables.update(BUDGET_TABLE=ref("BudgetLedger"), BUDGET_SETTINGS=dump(cost))
+            runtime_cost = dict(cost)
+            runtime_settings = item.get("runtimeSettings", {})
+            if "monthlyLimitUsd" in runtime_settings:
+                runtime_cost["runtimeLimit"] = monthly_limit(runtime_settings["monthlyLimitUsd"], f"{dep}.monthlyLimitUsd")
+            variables.update(BUDGET_TABLE=ref("BudgetLedger"), BUDGET_SETTINGS=dump(runtime_cost))
         add(runtime, "AWS::BedrockAgentCore::Runtime", f"{dep} 部署のV2 Runtime", {
             "AgentRuntimeName": name, "RoleArn": att(executor), "PlatformVersion": "V2",
             "NetworkConfiguration": {"NetworkMode": "PUBLIC"}, "ProtocolConfiguration": "HTTP",
@@ -496,14 +504,19 @@ def stack(cfg):
             usage_keys = "USAGE#" + dep + "#${aws:AgentCoreRuntimeSourceSid}#*"
             usage_scope = {**scope, **leading(usage_keys)}
             usage_scope["Null"]["aws:AgentCoreRuntimeSourceSid"] = "false"
-            month_scope = {**scope, **leading("MONTH#????-??")}
+            global_month = "MONTH#????-??"
+            runtime_month = runtime_month_key(dep, global_month)
+            month_read_keys = [key for name, key in (("limit", global_month), ("runtimeLimit", runtime_month))
+                               if name in runtime_cost]
+            month_write_scope = {**scope, **leading(global_month, runtime_month)}
             enclosed = {"StringEquals": {"dynamodb:EnclosingOperation": "TransactWriteItems"}}
             budget_access = [
-                statement("dynamodb:GetItem", budget_arn, month_scope),
                 statement("dynamodb:GetItem", budget_arn, usage_scope),
                 statement("dynamodb:PutItem", budget_arn, {**usage_scope, **enclosed}),
-                statement("dynamodb:UpdateItem", budget_arn, {**month_scope, **enclosed}),
+                statement("dynamodb:UpdateItem", budget_arn, {**month_write_scope, **enclosed}),
             ]
+            if month_read_keys:
+                budget_access.append(statement("dynamodb:GetItem", budget_arn, {**scope, **leading(*month_read_keys)}))
         add(base + "SessionPolicy", "AWS::IAM::Policy", "V2セッションの署名・Gateway・会話権限", {
             "PolicyName": "RuntimeSession", "Roles": [ref(executor)],
             "PolicyDocument": policy([statement("kms:GenerateMac", sign_key, scope),
