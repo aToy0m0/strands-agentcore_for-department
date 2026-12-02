@@ -1,3 +1,2 @@
-boto3==1.43.53
+-r requirements-runtime.lock
 cfn-lint==1.57.2
-PyYAML==6.0.3

@@ -6,10 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from app.agent_profiles import PROFILE_DIR, load_agent_profile
-
 ROOT = Path(__file__).resolve().parent
-MODULES = ("__init__", "agent_profiles", "budget", "contracts", "history", "proof", "runtime")
+MODULES = ("__init__", "budget", "contracts", "history", "proof", "runtime", "strands_runtime")
 
 
 def add_file(archive, name, content):
@@ -23,17 +21,16 @@ def add_file(archive, name, content):
 def main():
     if sys.version_info[:2] != (3, 12):
         raise SystemExit("Use Python 3.12 to package the AgentCore Runtime.")
-    profiles = sorted(PROFILE_DIR.glob("*.json"))
-    for file in profiles:
-        load_agent_profile(file.stem)
     out = ROOT / "out"
     out.mkdir(exist_ok=True)
     path = out / "runtime.zip"
     with TemporaryDirectory(dir=out) as tmp:
         wheels = Path(tmp) / "wheels"
+        platforms = ["manylinux2014_aarch64", *(f"manylinux_2_{minor}_aarch64" for minor in range(34, 16, -1))]
         subprocess.run([
             sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-deps",
-            "--no-compile", "--only-binary=:all:", "--platform", "manylinux2014_aarch64",
+            "--no-compile", "--only-binary=:all:",
+            *(arg for platform in platforms for arg in ("--platform", platform)),
             "--implementation", "cp", "--python-version", "3.12", "--abi", "cp312",
             "--target", str(wheels), "-r", str(ROOT / "requirements-runtime.lock"),
         ], check=True)
@@ -46,7 +43,7 @@ def main():
                 add_file(archive, name, file.read_bytes())
             for name in ("runtime_main.py", *(f"app/{module}.py" for module in MODULES)):
                 add_file(archive, name, (ROOT / name).read_bytes().replace(b"\r\n", b"\n"))
-            for file in profiles:
+            for file in sorted((ROOT / "agents").glob("*.py")):
                 add_file(archive, file.relative_to(ROOT).as_posix(), file.read_bytes().replace(b"\r\n", b"\n"))
         packaged.replace(path)
     print(f"{path.relative_to(ROOT)} sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}")

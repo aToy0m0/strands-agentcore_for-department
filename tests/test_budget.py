@@ -2,6 +2,7 @@ import copy
 import json
 import time
 import unittest
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -75,9 +76,11 @@ class CostControlTests(unittest.TestCase):
         kb.retrieve.return_value = {"retrievalResults": []}
         payload = {"prompt": "test", "deadline": int(time.time()) + 25, "requestId": "request",
                    "historySession": "a" * 64, "newConversation": True}
-        base = {"stopReason": "end_turn", "output": {"message": {"content": [{"text": "answer"}]}}}
+        base = {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [{"text": "answer"}]}}}
         context = {"dynamodb": db, "bedrock-agent-runtime": kb, "bedrock-runtime": model}
-        with patch.object(runtime, "client", side_effect=lambda _s, service, *_: context[service]), \
+        session = SimpleNamespace(region_name="us-east-1", client=lambda service_name, **_: context[service_name])
+        with patch.object(runtime.boto3, "Session", return_value=session), \
+                patch.object(runtime, "client", side_effect=lambda _s, service, *_: context[service]), \
                 patch.object(runtime, "append") as append:
             db.get_item.return_value = {"Item": {"spentNanoUsd": {"N": str(BUDGET_SETTINGS["limit"])}}}
             self.assertEqual(runtime.run(payload, ENV)["error"], "MODEL_BUDGET_EXCEEDED")
@@ -102,12 +105,14 @@ class CostControlTests(unittest.TestCase):
         usage = {"inputTokens": 1, "outputTokens": 1}
         model.converse.side_effect = [
             {"stopReason": "tool_use", "usage": usage, "output": {"message": {"role": "assistant", "content": [call]}}},
-            {"stopReason": "end_turn", "usage": usage, "output": {"message": {"content": [{"text": "answer"}]}}},
+            {"stopReason": "end_turn", "usage": usage, "output": {"message": {"role": "assistant", "content": [{"text": "answer"}]}}},
         ]
         db.get_item.return_value = {}
         kb.retrieve.return_value = {"retrievalResults": []}
         context = {"dynamodb": db, "bedrock-agent-runtime": kb, "bedrock-runtime": model}
-        with patch.object(runtime, "client", side_effect=lambda _s, service, *_: context[service]), \
+        session = SimpleNamespace(region_name="us-east-1", client=lambda service_name, **_: context[service_name])
+        with patch.object(runtime.boto3, "Session", return_value=session), \
+                patch.object(runtime, "client", side_effect=lambda _s, service, *_: context[service]), \
                 patch.object(runtime, "append") as append:
             self.assertTrue(runtime.run(payload, ENV)["ok"])
         self.assertEqual(db.get_item.call_count, 2)

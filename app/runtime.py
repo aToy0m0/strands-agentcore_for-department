@@ -13,16 +13,14 @@ from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.config import Config
 
-from .agent_profiles import load_agent_profile
 from .contracts import MAX_PROMPT, PROOF_HEADER, canonical, strict_json, text_bytes
 from .history import HistoryConflict, HistoryMissing, append, load
 from .budget import BudgetExceeded, UsageUnavailable, assert_can_invoke, month_key, record_usage
 from .proof import make
+from .strands_runtime import RequestModel, run_agent
 
 HTTP_MAX = 256 * 1024
 MCP_VERSION = "2025-06-18"
-MAX_TOOL_ROUNDS = 2
-MAX_TOOL_CALLS = 5
 LOG = logging.getLogger(__name__)
 
 
@@ -184,13 +182,6 @@ def run(payload, config=os.environ):
         budget_table = config.get("BUDGET_TABLE")
         if budget_table:
             budget = strict_json(config["BUDGET_SETTINGS"])
-        stage = "agent_profile"
-        system_prompt, max_output_tokens = load_agent_profile(department)
-        catalog = tool_catalog(config)
-        tool_config = {"tools": [{"toolSpec": {
-            "name": name, "description": description,
-            "inputSchema": {"json": {"type": "object", "properties": {}, "additionalProperties": False}},
-        }} for name, (_, _, description) in catalog.items()]}
         messages = []
         now = int(time.time())
         if previous and previous["expiresAt"] <= now:
@@ -199,9 +190,8 @@ def run(payload, config=os.environ):
             if turn["expiresAt"] > now:
                 messages.extend([{"role": "user", "content": [{"text": turn["prompt"]}]},
                                  {"role": "assistant", "content": [{"text": turn["answer"]}]}])
-        messages.append({"role": "user", "content": [{"text": prompt}]})
-        seen = set()
-        for step in range(MAX_TOOL_ROUNDS + 1):
+        def before_model():
+            nonlocal stage, budget_at, month
             if budget_table:
                 stage = "budget_check"
                 budget_at = datetime.now(timezone.utc)
@@ -209,46 +199,27 @@ def run(payload, config=os.environ):
                 assert_can_invoke(client(session, "dynamodb", deadline, 5), budget_table, month, budget["limit"])
             stage = "model"
             LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)
-            completion = client(session, "bedrock-runtime", deadline, 12).converse(
-                modelId=config["MODEL_ID"], system=[{"text": system_prompt}],
-                messages=messages, toolConfig=tool_config, inferenceConfig={"maxTokens": max_output_tokens})
+
+        def after_model(step, usage):
+            nonlocal stage
             if budget_table:
                 stage = "budget_record"
                 event_id = request_id if step == 0 else f"{request_id}:{step}"
                 record_usage(ddb, budget_table, month, department, payload["historySession"], event_id,
-                             config["MODEL_ID"], completion.get("usage"), budget, budget_at)
+                             config["MODEL_ID"], usage, budget, budget_at)
             if time.time() >= deadline:
                 raise Deadline("Runtime result deadline")
-            message = completion["output"]["message"]
-            calls = [block["toolUse"] for block in message["content"] if "toolUse" in block]
-            if completion["stopReason"] != "tool_use":
-                if calls or completion["stopReason"] not in {"end_turn", "max_tokens", "stop_sequence"}:
-                    raise ValueError("invalid model stop reason")
-                answer = "\n".join(block["text"] for block in message["content"] if "text" in block)
-                if not answer.strip():
-                    raise ValueError("missing model output")
-                break
-            stage = "tool_selection"
-            if step == MAX_TOOL_ROUNDS or not calls or len(seen) + len(calls) > MAX_TOOL_CALLS:
-                raise ValueError("tool execution limit")
-            names = set()
-            ids = set()
-            for call in calls:
-                name, tool_id = call["name"], call["toolUseId"]
-                if (name not in catalog or name in seen or name in names or call["input"] != {}
-                        or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,64}", tool_id) or tool_id in ids):
-                    raise ValueError("invalid model tool request")
-                names.add(name)
-                ids.add(tool_id)
-            seen.update(names)
-            results = []
-            for call in calls:
-                stage, value, _ = catalog[call["name"]]
-                LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)
-                result = execute_tool(session, deadline, config, stage, value, prompt)
-                results.append({"toolResult": {"toolUseId": call["toolUseId"],
-                                               "content": [{"json": result}], "status": "success"}})
-            messages = [*messages, message, {"role": "user", "content": results}]
+
+        def execute(operation, value):
+            nonlocal stage
+            stage = operation
+            LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)
+            return execute_tool(session, deadline, config, operation, value, prompt)
+
+        budget_at = month = None
+        model = RequestModel(session, config["MODEL_ID"], lambda: client(session, "bedrock-runtime", deadline, 12),
+                             before_model, after_model)
+        answer = run_agent(department, model, messages, tool_catalog(config), execute, prompt)
         stage = "history_commit"
         LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)
         append(client(session, "dynamodb", deadline, 4), table, partition, previous, prompt, answer, deadline)
