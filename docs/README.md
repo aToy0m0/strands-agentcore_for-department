@@ -13,7 +13,7 @@
 | [部署別のOpenTelemetry](telemetry.md) | OTelの設定とCloudWatchでの確認 |
 | [営業部のRuntime設定例](../runtime-settings/sales.json) | OTelの初期設定 |
 | [サポート部のRuntime設定例](../runtime-settings/support.json) | OTelの初期設定 |
-| [部署別の月次上限の設定例](../runtime-settings/sales-budget.example.json) | 営業部Runtimeの推論費用上限と、無効のOTel設定 |
+| [部署別の月次上限の設定例](examples/sales-budget-item.json) と [参照用キー](examples/sales-budget-key.json) | DynamoDBの営業部Runtime上限と確認・解除に使うキー |
 | [システム部のRuntime設定例](../runtime-settings/systems.json) | 架空の送信先を含む、既定で無効なOTel設定 |
 | [リソース一覧](resources.md) | サンプルから生成した管理リソースと既存参照 |
 | [AWS 費用の概算](cost-estimate.md) | 固定費、利用料、配布ZIP保管費の見積もり、推論費用の上限 |

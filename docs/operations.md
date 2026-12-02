@@ -71,27 +71,53 @@ Runtime ZIP は、固定版の Linux ARM64 用ホイール、`runtime_main.py`�
 
 ## 推論費用の月次上限
 
-Bedrock推論費用の計測を有効にするには、デプロイ設定に `costControl` と対象リージョンのモデル単価を指定します。全部署に共通の上限を設ける場合は `costControl.monthlyLimitUsd` を指定します。
+`config.json` の `costControl` に対象リージョンのモデル単価を指定して配備すると、Bedrock推論費用の計測が有効になります。金額は100万トークンあたりのUSDで、正の十進文字列を小数3桁まで指定します。単価を変えるときは再デプロイします。
 
 ```json
 {
   "costControl": {
-    "monthlyLimitUsd": "15",
     "inputUsdPerMillion": "0.06",
     "outputUsdPerMillion": "0.24"
   }
 }
 ```
 
-営業部Runtimeだけに月額3 USDの上限を設けるには、[部署別の月次上限の設定例](../runtime-settings/sales-budget.example.json) を参照し、営業部の `runtimeSettingsFile` が指す設定ファイルに `"monthlyLimitUsd": "3"` を追加します。料金設定はデプロイ設定に残し、部署別の上限だけを使う場合はデプロイ設定の `costControl.monthlyLimitUsd` を省略します。両方を指定した場合はそれぞれを適用します。
+### DynamoDBで上限を変更する
 
-上限と、入力・出力それぞれの100万トークンあたり単価は正のUSD十進文字列です。上限は小数9桁まで、単価は小数3桁まで指定できます。値を変更したら再デプロイします。CloudFormation出力 `BudgetLedgerName` から台帳を特定し、ReadOnlyのDynamoDB `GetItem` でUTCの月次行を確認できます。全体は `MONTH#YYYY-MM`、営業部は `RUNTIME#sales#MONTH#YYYY-MM` です。費用は10億分の1ドル単位の `spentNanoUsd` です。
+CloudFormation出力 `BudgetLedgerName` のテーブルに、運用担当が設定行を書き込みます。設定行は各モデル呼び出しの前に強整合で読み取るため、上限の作成・変更・解除は再デプロイせずに反映されます。
 
-設定したいずれかの上限に既計上額が達した時点で、次のモデル呼び出しを止めて `429 MODEL_BUDGET_EXCEEDED` を返します。実測したトークン数で計上するソフト上限のため、上限直前の呼び出しや同時実行で超過することがあります。切断や集計エラーで計上されない場合があり、実際の請求はAWSの請求明細で確認します。Runtime実行時間、KB、Gatewayなどの費用は集計の対象外です。
+| 対象 | 設定行の `pk`（String） | 月次累計行の `pk` |
+| --- | --- | --- |
+| 全部署共通 | `LIMIT#GLOBAL` | `MONTH#YYYY-MM` |
+| 営業部だけ | `LIMIT#RUNTIME#sales` | `RUNTIME#sales#MONTH#YYYY-MM` |
 
-計測中は、上限の有無にかかわらず全体と部署別の月次累計を同時に更新します。既存の全体累計は引き続き使われます。部署別の累計には、この版で計測した利用分が入ります。切り替え月に月初からの部署別集計が必要なら、次のUTC月初から適用します。台帳はスタックとともに削除されます。利用イベントには180日のTTLを設定し、月次累計は台帳が存続する間保持します。
+設定行の `limitNanoUsd` は、USDに10億を掛けた値を **DynamoDB Numberの非負整数（最大18桁）** で保存します。3 USDは `3000000000` です。0はその範囲のモデル呼び出しを停止します。設定行がない範囲には上限を適用しません。上限を解除する場合は該当する設定行だけを削除します。設定行は毎月引き継ぎ、`expiresAt` は指定しません。値が不正であれば、推論を止めてRuntimeログに `INVALID_BUDGET_LIMIT` を記録します。
 
-AWSでの受入テストでは、営業部を一度呼び出し、ReadOnlyで全体と営業部の月次累計および利用イベントを確認します。既計上額以下の営業部上限を設定して、営業部のみが `429 MODEL_BUDGET_EXCEEDED` となることを確認します。続いて全体上限で両部署が拒否されることを確認します。このAWS疎通は未検証です。
+ReadOnlyでテーブル名と対象の設定行を確認してから、[営業部に3 USDを設定する項目例](examples/sales-budget-item.json)を使用します。以下は[読み取り事前確認](#aws-の読み取り事前確認)の変数と関数を使用します。
+
+```powershell
+$ledger = Invoke-DeploymentAws $readProfile @('cloudformation','describe-stacks','--stack-name',$stack,
+    '--query',"Stacks[0].Outputs[?OutputKey=='BudgetLedgerName'].OutputValue | [0]",'--output','text')
+if (-not $ledger -or $ledger -eq 'None') { throw 'BudgetLedgerName is missing' }
+
+$keyPath = 'file://docs/examples/sales-budget-key.json'
+Invoke-DeploymentAws $readProfile @('dynamodb','get-item','--table-name',$ledger,
+    '--key',$keyPath,'--consistent-read')
+Invoke-DeploymentAws $writeProfile @('dynamodb','put-item','--table-name',$ledger,
+    '--item','file://docs/examples/sales-budget-item.json')
+Invoke-DeploymentAws $readProfile @('dynamodb','get-item','--table-name',$ledger,
+    '--key',$keyPath,'--consistent-read')
+```
+
+解除する場合は `delete-item --table-name $ledger --key $keyPath` を変更用プロファイルで実行し、ReadOnlyの `get-item` で設定行がないことを確認します。両方の上限を設定した場合は、いずれかに既計上額が達すると、次のモデル呼び出しが `429 MODEL_BUDGET_EXCEEDED` になります。処理中のモデル呼び出しは取り消されません。
+
+累計の `spentNanoUsd` はUTC月ごとに集計します。実測トークンを事後計上するソフト上限のため、上限直前の呼び出しや同時実行で超過することがあります。Runtime実行時間、KB、Gatewayなどの費用は集計対象外です。台帳の利用イベントには180日のTTLを設定します。設定行と月次累計は台帳が存続する間保持され、スタック削除とともに削除されます。
+
+### 既存環境から切り替える
+
+この方式への切り替えには、新しいRuntimeコードとIAMポリシーの配備が一度必要です。既存の上限を維持する場合は、古い `monthlyLimitUsd` の値で既存台帳に設定行を先に登録して確認し、デプロイ設定および部署別Runtime設定から `monthlyLimitUsd` を削除して配備します。CloudFormationは設定行を書き換えず、予算台帳の論理IDと月次キーは同じです。台帳がまだない初回環境は、受付停止で配備し、設定行を登録してから受付を開始します。
+
+AWSの受入テストでは受付開始後、営業部と別部署を呼び出し、営業部の上限を0に変えると営業部だけが次の呼び出しで429になること、上限を上げると再開すること、全体を0にすると両部署が429になることを確認します。このAWS疎通は未検証です。
 
 ## AWS の読み取り事前確認
 

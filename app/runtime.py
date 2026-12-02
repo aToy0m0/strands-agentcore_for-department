@@ -16,7 +16,7 @@ from botocore.config import Config
 
 from .contracts import MAX_PROMPT, PROOF_HEADER, canonical, strict_json, text_bytes
 from .history import HistoryConflict, HistoryMissing, append, load
-from .budget import BudgetExceeded, UsageUnavailable, assert_can_invoke, month_key, record_usage, runtime_month_key
+from .budget import BudgetExceeded, InvalidBudgetLimit, UsageUnavailable, assert_can_invoke, month_key, record_usage
 from .proof import make
 from .strands_runtime import RequestModel, run_agent
 from .telemetry import RequestTelemetry
@@ -201,9 +201,7 @@ def run(payload, config=os.environ):
                 stage = "budget_check"
                 budget_at = datetime.now(timezone.utc)
                 month = month_key(budget_at)
-                for name, key in (("limit", month), ("runtimeLimit", runtime_month_key(department, month))):
-                    if name in budget:
-                        assert_can_invoke(client(session, "dynamodb", deadline, 5), budget_table, key, budget[name])
+                assert_can_invoke(client(session, "dynamodb", deadline, 5), budget_table, month, department)
             stage = "model"
             LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)
 
@@ -244,6 +242,10 @@ def run(payload, config=os.environ):
         LOG.info("requestId=%s department=%s stage=%s result=%s", request_id, department, stage, code)
         outcome = code
         return {"ok": False, "error": code}
+    except InvalidBudgetLimit as exc:
+        LOG.info("requestId=%s department=%s stage=budget_check result=INVALID_BUDGET_LIMIT key=%s",
+                 request_id, department, exc)
+        return {"ok": False, "error": outcome}
     except (HistoryMissing, HistoryConflict) as exc:
         code = "CONVERSATION_NOT_FOUND" if isinstance(exc, HistoryMissing) else "CONVERSATION_CONFLICT"
         LOG.info("requestId=%s department=%s stage=%s result=%s", request_id, department, stage, code)
