@@ -11,7 +11,7 @@ import generate
 
 class TemplateTests(unittest.TestCase):
     def setUp(self):
-        self.example = json.loads(Path("config.example.json").read_text(encoding="utf-8"))
+        self.example = generate.load_config(Path("config.example.json"))
         # Exercise compatibility by expressing the first source of each sample department in the old format.
         self.config = copy.deepcopy(self.example)
         for department in self.config["departments"].values():

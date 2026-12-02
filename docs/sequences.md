@@ -60,6 +60,7 @@ sequenceDiagram
     participant M as Bedrock基盤モデル
     participant D as DynamoDB 会話履歴
     participant B as DynamoDB 予算台帳
+    participant W as CloudWatch / X-Ray
     box AliceBlue 資料参照・ツール連携
         participant S as 部署資料用S3（複数可）
         participant K as 部署Knowledge Base（複数可）
@@ -123,6 +124,9 @@ sequenceDiagram
     end
     A->>D: 質問と回答を1ターンとして保存（7日間）
     D-->>A: 保存成功
+    opt 部署のOTelが有効
+        A-)W: イベント・トレース・メトリクスをバックグラウンド送信
+    end
     A-->>L: 回答を同期で返す
     L-->>H: 回答、conversationId、requestId
     H-->>C: 元のHTTPリクエストに応答

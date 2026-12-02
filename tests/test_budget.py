@@ -56,7 +56,7 @@ class CostControlTests(unittest.TestCase):
             budget.record_usage(*args)
 
     def test_budget_option_preserves_existing_template_shape_when_unset(self):
-        cfg = json.loads((Path(__file__).parents[1] / "config.example.json").read_text(encoding="utf-8"))
+        cfg = generate.load_config(Path(__file__).parents[1] / "config.example.json")
         cfg.pop("costControl", None)
         self.assertNotIn("BudgetLedger", generate.stack(cfg)["Resources"])
         cfg = {**cfg, "costControl": CONFIG}

@@ -36,7 +36,8 @@
       "knowledgeBaseDescriptions": {
         "EXAMPLE001": "営業手順と提案資料",
         "EXAMPLE005": "過去の営業事例"
-      }
+      },
+      "runtimeSettingsFile": "runtime-settings/sales.json"
     },
     "support": {
       "label": "サポート部",
@@ -49,7 +50,8 @@
           "prefix": "support/",
           "mountPath": "/mnt/department"
         }
-      ]
+      ],
+      "runtimeSettingsFile": "runtime-settings/support.json"
     },
     "systems": {
       "label": "システム部",
@@ -62,7 +64,8 @@
           "prefix": "systems/",
           "mountPath": "/mnt/department"
         }
-      ]
+      ],
+      "runtimeSettingsFile": "runtime-settings/systems.json"
     }
   },
   "mcpTargets": {}

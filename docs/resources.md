@@ -62,6 +62,10 @@ CloudFormationの `KeyLedger` は生成されず、`KeyLedgerName` 出力は参�
 
 S3マウントと既存KBは、各部署Runtimeのファイルシステム設定、環境変数、実行ロールに追加します。既存バケット・プレフィックス・KBを参照するため、スタックのリソース数は増えません。
 
+## OpenTelemetryを有効にした場合
+
+該当部署のRuntimeに送信設定、既存のRuntimeセッションポリシーに送信権限を追加します。ロググループとストリームはスタック外に存在するものを参照し、スタックのリソース数は増えません。[部署別のOpenTelemetry](telemetry.md)
+
 ## コスト制御を有効にした場合
 
 追加で作成するAWSリソースはDynamoDBテーブル `BudgetLedger` の1つです。既存の部署RuntimeのIAMポリシーに台帳アクセスを追加し、CloudFormation出力 `BudgetLedgerName` で台帳名を確認できます。

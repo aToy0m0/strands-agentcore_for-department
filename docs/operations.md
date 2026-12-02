@@ -31,6 +31,8 @@ Python で CloudFormation テンプレートを生成し、部署共通の Runti
 | `mcpTargets` | 管理対象の追加ターゲット。初期構成は空のオブジェクト。追加方法は後述 |
 | `acceptingRequests` | 既定は `true`。計画停止時に `false` を適用すると認証・認可を通過した新規リクエストに `503` を返す |
 
+部署ごとの `runtimeSettingsFile` で、既存のCloudWatch Logsを使うOTel送信を指定できます。[部署別のOpenTelemetry](telemetry.md)を参照してください。
+
 ### 部署のプロンプトと出力を設定する
 
 `agents/<部署ID>.py` を編集すると、その部署の応答方針を変えられます。初期ファイルは [営業部](../agents/sales.py)、[サポート部](../agents/support.py)、[システム部](../agents/systems.py)です。

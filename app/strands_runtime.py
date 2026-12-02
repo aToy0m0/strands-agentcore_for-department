@@ -20,11 +20,12 @@ logging.getLogger("strands").setLevel(logging.CRITICAL + 1)
 class RequestModel(BedrockModel):
     """Wrap SDK inference with a per-call timeout and budget callbacks."""
 
-    def __init__(self, session, model_id, new_client, before_call, after_call):
+    def __init__(self, session, model_id, new_client, before_call, after_call, observe):
         super().__init__(boto_session=session, model_id=model_id, streaming=False, use_native_token_count=False)
         self.new_client = new_client
         self.before_call = before_call
         self.after_call = after_call
+        self.observe = observe
         self.calls = 0
 
     async def stream(self, *args, **kwargs):
@@ -33,10 +34,11 @@ class RequestModel(BedrockModel):
         self.before_call()
         self.client = self.new_client()
         usage = None
-        async for event in super().stream(*args, **kwargs):
-            if "usage" in event.get("metadata", {}):
-                usage = event["metadata"]["usage"]
-            yield event
+        with self.observe("model"):
+            async for event in super().stream(*args, **kwargs):
+                if "usage" in event.get("metadata", {}):
+                    usage = event["metadata"]["usage"]
+                yield event
         self.after_call(self.calls, usage)
         self.calls += 1
 
