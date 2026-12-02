@@ -9,6 +9,7 @@ import yaml
 from app.budget import settings as cost_settings
 from app.contracts import DEPARTMENT, INITIAL_TARGET, INVOKE_TIMEOUT, PROOF_HEADER, ROUTE, TOOL_NAME
 from app.proof import GENERATION
+from package_runtime import RUNTIME_PYTHON
 
 ROOT = Path(__file__).resolve().parent
 REGIONS = {"us-east-1", "us-east-2", "us-west-2", "eu-north-1", "ap-southeast-2"}
@@ -372,7 +373,7 @@ def stack(cfg):
             "NetworkConfiguration": {"NetworkMode": "PUBLIC"}, "ProtocolConfiguration": "HTTP",
             "AgentRuntimeArtifact": {"CodeConfiguration": {
                 "Code": {"S3": {"Bucket": code["bucket"], "Prefix": code["key"], "VersionId": code["version"]}},
-                "Runtime": "PYTHON_3_12", "EntryPoint": ["runtime_main.py"],
+                "Runtime": "PYTHON_{}_{}".format(*RUNTIME_PYTHON), "EntryPoint": ["runtime_main.py"],
             }},
             "EnvironmentVariables": variables, "FilesystemConfigurations": [{"S3BucketMount": {
                 "Bucket": item["bucket"], "Prefix": item["prefix"], "MountPath": "/mnt/department",

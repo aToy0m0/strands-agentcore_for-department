@@ -1,4 +1,4 @@
-"""Build the Python 3.12 ARM64 AgentCore Runtime ZIP locally."""
+"""Build the Python ARM64 AgentCore Runtime ZIP locally."""
 import hashlib
 import subprocess
 import sys
@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+RUNTIME_PYTHON = (3, 14)
 ROOT = Path(__file__).resolve().parent
 MODULES = ("__init__", "budget", "contracts", "history", "proof", "runtime")
 
@@ -19,8 +20,10 @@ def add_file(archive, name, content):
 
 
 def main():
-    if sys.version_info[:2] != (3, 12):
-        raise SystemExit("Use Python 3.12 to package the AgentCore Runtime.")
+    python_version = ".".join(map(str, RUNTIME_PYTHON))
+    abi = "cp{}".format("".join(map(str, RUNTIME_PYTHON)))
+    if sys.version_info[:2] != RUNTIME_PYTHON:
+        raise SystemExit(f"Use Python {python_version} to package the AgentCore Runtime.")
     out = ROOT / "out"
     out.mkdir(exist_ok=True)
     path = out / "runtime.zip"
@@ -29,7 +32,7 @@ def main():
         subprocess.run([
             sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-deps",
             "--no-compile", "--only-binary=:all:", "--platform", "manylinux2014_aarch64",
-            "--implementation", "cp", "--python-version", "3.12", "--abi", "cp312",
+            "--implementation", "cp", "--python-version", python_version, "--abi", abi,
             "--target", str(wheels), "-r", str(ROOT / "requirements-runtime.lock"),
         ], check=True)
         packaged = Path(tmp) / "runtime.zip"
