@@ -82,6 +82,7 @@ sequenceDiagram
         A->>D: 有効な直近最大6ターンを取得
         D-->>A: 質問と回答の履歴
     end
+    A->>A: 部署別プロンプトと出力設定を読み込む
     loop 回答が確定するまで（Converse最大3回）
         opt 費用上限が有効
             A->>B: UTC月の累積推論費用を強整合で読む
@@ -92,7 +93,7 @@ sequenceDiagram
                 H-->>C: 429 MODEL_BUDGET_EXCEEDED
             end
         end
-        A->>M: Converse（質問・履歴・許可されたツール。2回目以降はツール結果も含む）
+        A->>M: Converse（部署別プロンプト・質問・履歴・許可済みツール。以降はツール結果も含む）
         M-->>A: 回答またはツール要求、実測トークン数
         opt 費用上限が有効
             break 使用量が不明

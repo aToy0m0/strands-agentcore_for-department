@@ -6,8 +6,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from app.agent_profiles import PROFILE_DIR, load_agent_profile
+
 ROOT = Path(__file__).resolve().parent
-MODULES = ("__init__", "budget", "contracts", "history", "proof", "runtime")
+MODULES = ("__init__", "agent_profiles", "budget", "contracts", "history", "proof", "runtime")
 
 
 def add_file(archive, name, content):
@@ -21,6 +23,9 @@ def add_file(archive, name, content):
 def main():
     if sys.version_info[:2] != (3, 12):
         raise SystemExit("Use Python 3.12 to package the AgentCore Runtime.")
+    profiles = sorted(PROFILE_DIR.glob("*.json"))
+    for file in profiles:
+        load_agent_profile(file.stem)
     out = ROOT / "out"
     out.mkdir(exist_ok=True)
     path = out / "runtime.zip"
@@ -41,6 +46,8 @@ def main():
                 add_file(archive, name, file.read_bytes())
             for name in ("runtime_main.py", *(f"app/{module}.py" for module in MODULES)):
                 add_file(archive, name, (ROOT / name).read_bytes().replace(b"\r\n", b"\n"))
+            for file in profiles:
+                add_file(archive, file.relative_to(ROOT).as_posix(), file.read_bytes().replace(b"\r\n", b"\n"))
         packaged.replace(path)
     print(f"{path.relative_to(ROOT)} sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}")
 

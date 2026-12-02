@@ -40,9 +40,9 @@ IAMは対象プレフィックスの ListBucket と配下の GetObject を許可
 
 通常構成は重複する固定プレフィックスとKB IDを拒否する。承認された合成データの検証に限り、`environment: verification` と `allowSharedVerificationData: true` の両方を指定すると、部署間で同一の固定プレフィックスとKBを参照できる。同じ部署内の再指定と親子プレフィックスの重なりは、検証環境でも拒否する。Runtime・ロール・署名鍵・会話の分離は維持する。
 
-## モデルによる資料とツールの選択
+## 部署別プロンプトとツール選択
 
-Runtimeは最初のConverseに質問と会話履歴、部署に許可済みのツール定義を渡す。モデルが回答した場合はそのまま履歴を保存する。モデルがツールを選んだ場合だけ、許可済みのKB、固定のS3ファイル、またはGatewayターゲットを呼び出す。KB検索は元の質問を使い、モデルからリソースID・パス・任意の引数は受け取らない。ツール結果を次のConverseに渡し、2ラウンド・合計5操作・既存の同期期限の範囲で回答を得る。上限超過や不正なツール要求はエラーにする。[Amazon Novaのツール結果形式](https://docs.aws.amazon.com/nova/latest/userguide/tool-use-results.html)
+Runtimeは自身の部署IDに対応する `agents/<部署ID>.json` を読み、最初のConverseに部署別のシステムプロンプト・出力設定と、質問・会話履歴・許可済みツールの定義を渡す。資料・ツールの許可はデプロイ設定とIAMで決める。モデルが回答した場合はそのまま履歴を保存する。モデルがツールを選んだ場合だけ、許可済みのKB、固定のS3ファイル、またはGatewayターゲットを呼び出す。KB検索は元の質問を使い、モデルからリソースID・パス・任意の引数は受け取らない。ツール結果を次のConverseに渡し、2ラウンド・合計5操作・既存の同期期限の範囲で回答を得る。上限超過や不正なツール要求はエラーにする。[Amazon Novaのツール結果形式](https://docs.aws.amazon.com/nova/latest/userguide/tool-use-results.html)
 
 ## 共有Gatewayのツール認可
 

@@ -10,6 +10,8 @@ Runtime は会話履歴を DynamoDB に保存し、同じ会話 ID で呼び出�
 
 部署ごとに複数の既存Knowledge BaseとS3プレフィックスを設定できます。モデルが必要と判断したKB・ファイル・GatewayツールだけをRuntimeが呼び出します。設定例では営業部に2組の参照先を指定しています。[設定と運用](docs/operations.md#部署の資料参照を設定する)
 
+部署ごとのプロンプトと出力設定は、[営業部](agents/sales.json)、[サポート部](agents/support.json)、[システム部](agents/systems.json)のファイルで編集できます。共通の実行処理は [app/runtime.py](app/runtime.py) にあります。
+
 ## 構成図
 
 ![業務システムから部署別 AgentCore Runtime を同期起動する構成](docs/architecture/01-overview.png)
