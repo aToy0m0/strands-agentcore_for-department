@@ -1,5 +1,6 @@
 """Generate the department stack from one environment configuration."""
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -7,14 +8,20 @@ from pathlib import Path
 import yaml
 
 from app.budget import GLOBAL_LIMIT_KEY, runtime_limit_key, runtime_month_key, settings as cost_settings
-from app.contracts import DEPARTMENT, INITIAL_TARGET, INVOKE_TIMEOUT, PROOF_HEADER, ROUTE, TOOL_NAME
+from app.contracts import DEPARTMENT, EXTERNAL_PROVIDERS, INITIAL_TARGET, INVOKE_TIMEOUT, JOB_ROUTE, PROOF_HEADER, ROUTE, TOOL_NAME
 from app.proof import GENERATION
-from app.contracts import strict_json
+from app.contracts import canonical, strict_json
 from package_runtime import RUNTIME_PYTHON
 
 ROOT = Path(__file__).resolve().parent
 REGIONS = {"us-east-1", "us-east-2", "us-west-2", "eu-north-1", "ap-southeast-2"}
 MODEL = "amazon.nova-lite-v1:0"
+HAIKU = "anthropic.claude-haiku-5-5"
+HAIKU_PROFILES = {
+    "us." + HAIKU: (("us-east-1", "us-east-2", "us-west-2"), ("us-east-1", "us-east-2", "us-west-2")),
+    "eu." + HAIKU: (("eu-north-1",), ("eu-central-1", "eu-north-1", "eu-south-1", "eu-south-2", "eu-west-1", "eu-west-3")),
+    "au." + HAIKU: (("ap-southeast-2",), ("ap-southeast-2", "ap-southeast-4")),
+}
 NAME = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
 BUCKET = r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]"
 STAGE = "mcp"
@@ -117,8 +124,10 @@ def validate(cfg):
     if "costControl" in cfg:
         cost_settings(cfg["costControl"])
     check(matches(cfg["project"], NAME) and len(cfg["project"]) <= 24, "invalid project")
-    check(cfg["model"] == MODEL and isinstance(cfg["region"], str) and cfg["region"] in REGIONS,
-          "unsupported combination of V2 region and in-region model")
+    region, model = cfg["region"], cfg["model"]
+    check(isinstance(region, str) and region in REGIONS and isinstance(model, str)
+          and (model == MODEL or (model in HAIKU_PROFILES and region in HAIKU_PROFILES[model][0])),
+          "unsupported combination of V2 region and Bedrock model")
     check(type(cfg.get("acceptingRequests", True)) is bool, "acceptingRequests must be boolean")
     if "existingKeyLedgerName" in cfg:
         check(matches(cfg["existingKeyLedgerName"], r"[a-zA-Z0-9_.-]{3,255}"), "invalid existingKeyLedgerName")
@@ -142,8 +151,22 @@ def validate(cfg):
         runtime_settings = item.get("runtimeSettings", {})
         if type(runtime_settings) is dict and "monthlyLimitUsd" in runtime_settings:
             raise ValueError(f"{dep}: move monthlyLimitUsd to the BudgetLedger {runtime_limit_key(dep)} row before deployment")
-        fields(runtime_settings, (), ("telemetry",))
+        fields(runtime_settings, (), ("telemetry", "providers"))
         telemetry_destination(runtime_settings)
+        providers = runtime_settings.get("providers", {})
+        check(type(providers) is dict and providers.keys() <= set(EXTERNAL_PROVIDERS),
+              f"{dep}: unsupported external model provider")
+        for provider, options in providers.items():
+            label = f"{dep}: {provider}"
+            fields(options, ("modelId", "secretResourceName"), ("costControl",))
+            check(matches(options["modelId"], r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}"),
+                  f"{label}: invalid modelId")
+            check(matches(options["secretResourceName"], r"[A-Za-z0-9/_+=.@-]{1,512}-[A-Za-z0-9]{6}"),
+                  f"{label}: expected the full Secrets Manager resource name including its AWS suffix")
+            check("costControl" in options if "costControl" in cfg else "costControl" not in options,
+                  f"{label}: provider costControl must match stack costControl being enabled")
+            if "costControl" in options:
+                cost_settings(options["costControl"])
         check(isinstance(item["label"], str) and 1 <= len(item["label"]) <= 40
               and item["label"].isprintable(), f"{dep}: invalid label")
         check(not (legacy_mount & item.keys()) if "s3Mounts" in item else {"bucket", "prefix"} <= item.keys(),
@@ -208,6 +231,15 @@ def statement(action, resource, conditions=None, effect="Allow"):
     return doc
 
 
+def bedrock_model_access(model):
+    if model == MODEL:
+        return [statement("bedrock:InvokeModel", arn("bedrock:${AWS::Region}::foundation-model/" + model))]
+    profile = arn("bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/" + model)
+    targets = [arn(f"bedrock:{region}::foundation-model/{HAIKU}") for region in HAIKU_PROFILES[model][1]]
+    return [statement("bedrock:InvokeModel", profile),
+            statement("bedrock:InvokeModel", targets, {"StringEquals": {"bedrock:InferenceProfileArn": profile}})]
+
+
 def policy(statements):
     return {"Version": "2012-10-17", "Statement": list(statements)}
 
@@ -254,16 +286,18 @@ def stack(cfg):
 
     asset = cfg["lambda"]
 
-    def function(name, handler, purpose, access, env=None, timeout=10):
+    def function(name, handler, purpose, access, env=None, timeout=10, *, runtime="python3.12", concurrency=None):
         group(name + "Log", "/aws/lambda")
         role(name + "Role", "lambda.amazonaws.com", [
             statement(["logs:CreateLogStream", "logs:PutLogEvents"], att(name + "Log")), *access,
         ])
-        props = {"Runtime": "python3.12", "Handler": handler, "Role": att(name + "Role"),
+        props = {"Runtime": runtime, "Handler": handler, "Role": att(name + "Role"),
                  "Code": {"S3Bucket": asset["bucket"], "S3Key": asset["key"], "S3ObjectVersion": asset["version"]},
                  "Timeout": timeout, "LoggingConfig": {"LogGroup": ref(name + "Log")}}
         if env is not None:
             props["Environment"] = {"Variables": env}
+        if concurrency is not None:
+            props["ReservedConcurrentExecutions"] = concurrency
         add(name, "AWS::Lambda::Function", purpose, props)
 
     def http_api(name, stage, purpose):
@@ -329,6 +363,12 @@ def stack(cfg):
             "TimeToLiveSpecification": {"AttributeName": "expiresAt", "Enabled": True},
         })
 
+    add("Jobs", "AWS::DynamoDB::Table", "システム・部署別の非同期ジョブと結果", {
+        **table, "AttributeDefinitions": pk,
+        "TimeToLiveSpecification": {"AttributeName": "expiresAt", "Enabled": True},
+        "StreamSpecification": {"StreamViewType": "KEYS_ONLY"},
+    })
+
     function("Authorizer", "app.handlers.authorize", "強整合のシステムキー認証",
              [statement("dynamodb:GetItem", ledger_arn, leading("KEY#*"))], {"KEY_TABLE": ledger_name})
     http_api("HttpApi", "$default", "業務システム用HTTP API")
@@ -344,9 +384,11 @@ def stack(cfg):
         "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/authorizers/${AuthorizerId}",
         Api=ref("HttpApi"), AuthorizerId=ref("HttpAuthorizer")))
     route("InvokeRoute", "HttpApi", ROUTE, "CUSTOM", AuthorizerId=ref("HttpAuthorizer"))
+    route("JobRoute", "HttpApi", JOB_ROUTE, "CUSTOM", AuthorizerId=ref("HttpAuthorizer"))
     method, path = ROUTE.split()
     permit_api("InvokeHttpPermission", "Invoke",
                execute_api("HttpApi", f"$default/{method}" + re.sub(r"\{[^}]+\}", "*", path)))
+    permit_api("JobHttpPermission", "Invoke", execute_api("HttpApi", "$default/GET/v1/departments/*/jobs/*"))
 
     account_region = "${AWS::Region}:${AWS::AccountId}:"
     gateway_name = project + "-tools"
@@ -420,7 +462,7 @@ def stack(cfg):
             {"Effect": "Deny", "NotAction": "s3:GetObjectVersion", "Resource": code_object},
             *(statement("bedrock:Retrieve", arn("bedrock:" + account_region + "knowledge-base/" + kb))
               for kb in knowledge_bases),
-            statement("bedrock:InvokeModel", arn("bedrock:${AWS::Region}::foundation-model/" + cfg["model"])),
+            *bedrock_model_access(cfg["model"]),
         ]
         document_keys = dict.fromkeys(mount["documentKeyId"] for mount in mounts if "documentKeyId" in mount)
         for key in document_keys:
@@ -466,6 +508,16 @@ def stack(cfg):
             log_group, log_stream = telemetry
             variables.update(OTEL_LOG_GROUP=log_group, OTEL_LOG_STREAM=log_stream, OTEL_AWS_REGION=cfg["region"],
                              OTEL_SERVICE_NAME=f"{project}-{dep}")
+        external = {}
+        secrets = []
+        for provider, options in item.get("runtimeSettings", {}).get("providers", {}).items():
+            secret = "arn:${AWS::Partition}:secretsmanager:" + account_region + "secret:" + options["secretResourceName"]
+            secrets.append(sub(secret))
+            external[provider] = {"modelId": options["modelId"], "secretArn": secret}
+            if cost:
+                external[provider]["rates"] = cost_settings(options["costControl"])
+        if external:
+            variables["EXTERNAL_MODELS"] = sub(dump(external))
         if cost:
             variables.update(BUDGET_TABLE=ref("BudgetLedger"), BUDGET_SETTINGS=dump(cost))
         add(runtime, "AWS::BedrockAgentCore::Runtime", f"{dep} 部署のV2 Runtime", {
@@ -523,18 +575,20 @@ def stack(cfg):
                 }),
                 *budget_access,
                 *telemetry_access,
+                *([statement("secretsmanager:GetSecretValue", secrets, scope)] if secrets else []),
             ]),
         })
         guard = policy([
             {"Effect": "Deny", "Principal": "*", "Resource": "${RuntimeArn}",
              "Action": ["bedrock-agentcore:InvokeAgentRuntime", "bedrock-agentcore:InvokeAgentRuntimeForUser",
                         "bedrock-agentcore:InvokeAgentRuntimeCommand"],
-             "Condition": {"ArnNotEquals": {"aws:PrincipalArn": "${InvokerArn}"}}},
-            {"Effect": "Allow", "Principal": {"AWS": "${InvokerArn}"},
+             "Condition": {"ArnNotEquals": {"aws:PrincipalArn": ["${InvokerArn}", "${WorkerArn}"]}}},
+            {"Effect": "Allow", "Principal": {"AWS": ["${InvokerArn}", "${WorkerArn}"]},
              "Action": "bedrock-agentcore:InvokeAgentRuntime", "Resource": "${RuntimeArn}"},
         ])
         add(base + "InvokeGuard", "AWS::BedrockAgentCore::ResourcePolicy", "直接起動を呼び出しLambdaに限定", {
-            "ResourceArn": runtime_arn, "Policy": sub(dump(guard), RuntimeArn=runtime_arn, InvokerArn=att("InvokeRole")),
+            "ResourceArn": runtime_arn, "Policy": sub(dump(guard), RuntimeArn=runtime_arn,
+                                                    InvokerArn=att("InvokeRole"), WorkerArn=att("JobWorkerRole")),
         })
         add(base + "RuntimeLog", "Custom::RuntimeLogRetention", "既定Runtimeログを180日に設定", {
             "ServiceToken": att("SetRuntimeRetention"), "ServiceTimeout": 60,
@@ -544,12 +598,74 @@ def stack(cfg):
         })
         ready += [base + "SessionPolicy", base + "InvokeGuard", base + "RuntimeLog"]
 
-    function("Invoke", "app.handlers.invoke", "認可済み部署のRuntimeを即時起動", [
-        statement("bedrock-agentcore:InvokeAgentRuntime", runtime_arns),
-    ], {"RUNTIMES": sub(dump({
+    invoke_access = statement("bedrock-agentcore:InvokeAgentRuntime", runtime_arns)
+    invoke_env = {"RUNTIMES": sub(dump({
         dep: "${Arn" + logical(dep) + "}" for dep in departments
-    }), **runtimes), "ACCEPTING_REQUESTS": str(cfg.get("acceptingRequests", True)).lower()},
-         timeout=INVOKE_TIMEOUT)
+    }), **runtimes), "ACCEPTING_REQUESTS": str(cfg.get("acceptingRequests", True)).lower(),
+                  "JOB_TABLE": ref("Jobs")}
+    function("Invoke", "app.handlers.invoke", "認可済み部署のRuntime起動とジョブ受付・照会", [
+        invoke_access, statement(["dynamodb:GetItem", "dynamodb:PutItem"], att("Jobs"), leading("JOB#*")),
+    ], invoke_env, timeout=INVOKE_TIMEOUT)
+    job_stream = att("Jobs", "StreamArn")
+    function("JobWorker", "app.handlers.run_job", "永続ジョブから認可済み部署のRuntimeを起動", [
+        invoke_access, statement("dynamodb:UpdateItem", att("Jobs"), leading("JOB#*")),
+        statement(["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator"], job_stream),
+        # ListStreams has no resource-level scope. Record reads remain scoped to Jobs.
+        statement("dynamodb:ListStreams", "*"),
+    ], invoke_env, timeout=INVOKE_TIMEOUT + 4, concurrency=2)
+    add("JobEventSource", "AWS::Lambda::EventSourceMapping", "ジョブ台帳のキーをワーカーへ配送", {
+        "EventSourceArn": job_stream, "FunctionName": ref("JobWorker"), "StartingPosition": "TRIM_HORIZON",
+        "BatchSize": 1, "MaximumRecordAgeInSeconds": 60,
+    }, depends=ready)
+
+    rest = "ResponseApi"
+    function("ResponseBridge", "response_stream.handler", "JSONとSSEを返すREST API用Lambda", [
+        statement("lambda:InvokeFunction", att("Invoke")),
+    ], {"INVOKE_FUNCTION": ref("Invoke")}, timeout=INVOKE_TIMEOUT + 2, runtime="nodejs22.x")
+    lambda_uri = "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/"
+    auth_uri = sub(lambda_uri + "2015-03-31/functions/${Fn}/invocations", Fn=att("Authorizer"))
+    paths = {}
+    for route_spec, target, streaming in ((ROUTE, "ResponseBridge", True), (JOB_ROUTE, "Invoke", False)):
+        method, path = route_spec.split()
+        uri = ("2021-11-15/functions/${Fn}/response-streaming-invocations" if streaming
+               else "2015-03-31/functions/${Fn}/invocations")
+        paths[path] = {
+            "parameters": [{"name": param, "in": "path", "required": True, "schema": {"type": "string"}}
+                           for param in re.findall(r"\{([^}]+)\}", path)],
+            method.lower(): {
+                "security": [{"DepartmentKey": []}],
+                "responses": {"200": {"description": "Response"}},
+                "x-amazon-apigateway-integration": {
+                    "type": "aws_proxy", "httpMethod": "POST", "uri": sub(lambda_uri + uri, Fn=att(target)),
+                    **({"responseTransferMode": "STREAM", "timeoutInMillis": 30000} if streaming else {}),
+                },
+            },
+        }
+        permit_api(target + "RestPermission", target,
+                   execute_api(rest, f"api/{method}" + re.sub(r"\{[^}]+\}", "*", path)))
+    api_definition = {
+        "openapi": "3.0.1", "info": {"title": project + "-responses", "version": "1.0"},
+        "paths": paths, "components": {"securitySchemes": {"DepartmentKey": {
+            "type": "apiKey", "name": "X-Department-Key", "in": "header",
+            "x-amazon-apigateway-authtype": "custom", "x-amazon-apigateway-authorizer": {
+                "type": "request", "identitySource": "method.request.header.X-Department-Key",
+                "authorizerUri": auth_uri, "authorizerResultTtlInSeconds": 0,
+            },
+        }}},
+    }
+    add(rest, "AWS::ApiGateway::RestApi", "3方式を受け付けるリージョナルREST API", {
+        "EndpointConfiguration": {"Types": ["REGIONAL"]}, "Body": api_definition,
+        "Mode": "overwrite", "FailOnWarnings": True,
+    })
+    permit_api("ResponseAuthorizerPermission", "Authorizer", execute_api(rest, "authorizers/*"))
+    deployment_id = rest + "Deployment" + hashlib.sha256(canonical(api_definition)).hexdigest()[:12]
+    add(deployment_id, "AWS::ApiGateway::Deployment", "REST API定義のデプロイメント", {"RestApiId": ref(rest)})
+    add(rest + "Stage", "AWS::ApiGateway::Stage", "REST API公開ステージ", {
+        "RestApiId": ref(rest), "DeploymentId": ref(deployment_id), "StageName": "api",
+        "MethodSettings": [{"ResourcePath": "/*", "HttpMethod": "*",
+                            "ThrottlingRateLimit": 10, "ThrottlingBurstLimit": 20}],
+    }, depends=("InitialTarget", "ResponseBridgeRestPermission", "InvokeRestPermission",
+                "ResponseAuthorizerPermission", "JobEventSource", *ready))
 
     def tool_access(allowed):
         return [statement("kms:VerifyMac", [att(k) for dep in allowed for k in keys[dep].values()]),
@@ -600,10 +716,13 @@ def stack(cfg):
         "PolicyName": "Targets", "Roles": [ref("GatewayRole")], "PolicyDocument": policy(downstream),
     })
 
-    resources["HttpApiStage"]["DependsOn"] = ["InitialTarget", "InvokeRoute", "InvokeAuthorizer",
-                                               "InvokeHttpPermission", *ready]
+    resources["HttpApiStage"]["DependsOn"] = ["InitialTarget", "InvokeRoute", "JobRoute", "InvokeAuthorizer",
+                                               "InvokeHttpPermission", "JobHttpPermission", "JobEventSource", *ready]
 
     outputs = {"ApiUrl": {"Value": att("HttpApi", "ApiEndpoint")},
+               "ResponseApiUrl": {"Value": sub("https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/api",
+                                               Api=ref(rest))},
+               "JobTableName": {"Value": ref("Jobs")},
                "GatewayRoleArn": {"Value": att("GatewayRole")},
                "KeyLedgerName": {"Value": ledger_name}}
     if cost:
@@ -653,6 +772,11 @@ def inventory(template):
                               ("配布用S3／Lambda ZIPのキー・VersionId", "Lambdaアセット"),
                               ("S3暗号化用KMSキー（任意）", "資料の復号")):
         result.append(f"| — | {resource} | {purpose} | 既存参照 |")
+    if any(resource["Type"] == "AWS::BedrockAgentCore::Runtime"
+           and "EXTERNAL_MODELS" in resource["Properties"]["EnvironmentVariables"]
+           for resource in template["Resources"].values()):
+        result.append("| — | AWS Secrets Manager | 設定した外部プロバイダのAPIキー | 既存参照 |")
+        result.append("| — | 外部モデルAPI | 呼び出しで明示したプロバイダの推論先 | AWSスタック外 |")
     result += ["", "`existingKeyLedgerName` を指定した構成ではキー台帳を既存参照に切り替える。",
                "CloudFormationの `KeyLedger` は生成されず、`KeyLedgerName` 出力は参照先の名前になる。"]
     return "\n".join(result) + "\n"

@@ -1,0 +1,154 @@
+import json
+import os
+import unittest
+from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from botocore.exceptions import ClientError
+
+from app import handlers, jobs
+from app.contracts import JOB_ROUTE
+from test_api import ENV, event, rest_event, runtime_response
+
+
+def fail(operation, item=None):
+    error = {"Error": {"Code": "ConditionalCheckFailedException"}}
+    if item:
+        error["Item"] = deepcopy(item)
+    return ClientError(error, operation)
+
+
+class Ledger:
+    """Stateful test double for the conditional writes used by the job ledger."""
+
+    def __init__(self):
+        self.rows = {}
+        self.fail_commit = False
+
+    def put_item(self, *, Item, ConditionExpression, **_):
+        assert ConditionExpression == "attribute_not_exists(pk)"
+        pk = Item["pk"]["S"]
+        if pk in self.rows:
+            raise fail("PutItem", self.rows[pk])
+        self.rows[pk] = deepcopy(Item)
+
+    def get_item(self, *, Key, ConsistentRead, **_):
+        assert ConsistentRead
+        item = self.rows.get(Key["pk"]["S"])
+        return {"Item": deepcopy(item)} if item else {}
+
+    def update_item(self, *, Key, ConditionExpression, ExpressionAttributeValues, **_):
+        row = self.rows[Key["pk"]["S"]]
+        attrs = ExpressionAttributeValues
+        now = int(attrs[":now"]["N"])
+        if ":queued" in attrs:
+            assert ConditionExpression == "#state = :queued AND startBy > :now"
+            if row["state"] != attrs[":queued"] or int(row["startBy"]["N"]) <= now:
+                raise fail("UpdateItem")
+            old = deepcopy(row)
+            row.update(state=attrs[":running"], runUntil=attrs[":until"])
+            del row["data"]
+            return {"Attributes": old}
+        assert ConditionExpression == "#state = :running AND invocationId = :id AND runUntil > :now"
+        if self.fail_commit:
+            raise ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
+        if row["state"] != attrs[":running"] or row["invocationId"] != attrs[":id"] or int(row["runUntil"]["N"]) <= now:
+            raise fail("UpdateItem")
+        row.update(state=attrs[":finished"], statusCode=attrs[":status"], outcome=attrs[":outcome"])
+        return {}
+
+
+class JobsTests(unittest.TestCase):
+    def setUp(self):
+        self.context = SimpleNamespace(get_remaining_time_in_millis=lambda: 32000)
+        self.ledger = Ledger()
+        self.now = 1000
+        self.sdk = Mock()
+        self.sdk.invoke_agent_runtime.side_effect = lambda **_: runtime_response(
+            {"ok": True, "result": {"answer": "private result"}})
+        for patcher in (
+            patch.dict(os.environ, {**ENV, "JOB_TABLE": "jobs"}, clear=True),
+            patch.object(jobs.time, "time", side_effect=lambda: self.now),
+            patch.object(jobs, "store", return_value=self.ledger),
+            patch.object(handlers.boto3, "client", return_value=self.sdk),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def submit(self, *, prompt="test", dep="sales", system="source-a", key="same-key"):
+        conv = {"prompt": prompt, "conversationId": "a" * 32, "provider": "openai", "responseMode": "async"}
+        request = event(conv, system=system, dep=dep)
+        request["headers"] = {"Idempotency-Key": key}
+        result = handlers.invoke(request, self.context)
+        return result["statusCode"], json.loads(result["body"])
+
+    def poll(self, job_id, *, dep="sales", system="source-a"):
+        request = event(dep=dep, system=system)
+        request["routeKey"] = JOB_ROUTE
+        request["pathParameters"]["jobId"] = job_id
+        result = handlers.invoke(request, self.context)
+        return result["statusCode"], json.loads(result["body"])
+
+    def delivery(self):
+        pk = next(iter(self.ledger.rows))
+        return {"Records": [{"eventName": "INSERT", "dynamodb": {"Keys": jobs.attributes({"pk": pk})}}]}
+
+    def test_acceptance_duplicate_delivery_and_same_department_model_and_session(self):
+        code, body = self.submit()
+        job_id = body["jobId"]
+        self.assertEqual(code, 202)
+        self.assertEqual(self.submit()[1]["jobId"], job_id)
+        self.assertEqual(self.submit(prompt="different")[0], 409)
+        self.assertEqual(len(self.ledger.rows), 1)
+        self.sdk.invoke_agent_runtime.assert_not_called()
+        self.assertEqual(self.poll(job_id)[1]["state"], "queued")
+        handlers.run_job(self.delivery(), self.context)
+        handlers.run_job(self.delivery(), self.context)
+        self.sdk.invoke_agent_runtime.assert_called_once()
+        result = self.poll(job_id)[1]
+        self.assertEqual((result["state"], result["result"]), ("succeeded", {"answer": "private result"}))
+        self.assertNotIn("data", next(iter(self.ledger.rows.values())))
+        stream = rest_event({"prompt": "test", "conversationId": "a" * 32, "provider": "openai",
+                             "responseMode": "stream"})
+        stream["streamDeadline"] = self.now + 23
+        self.assertEqual(handlers.invoke(stream, self.context)["statusCode"], 200)
+        self.assertEqual(handlers.invoke(event({"prompt": "test", "conversationId": "a" * 32,
+                                                "provider": "openai"}), self.context)["statusCode"], 200)
+        calls = [call.kwargs for call in self.sdk.invoke_agent_runtime.call_args_list]
+        self.assertEqual({call["agentRuntimeArn"] for call in calls}, {"arn:sales"})
+        self.assertEqual(len({call["runtimeSessionId"] for call in calls}), 1)
+        self.assertEqual({json.loads(call["payload"])["provider"] for call in calls}, {"openai"})
+        for forbidden in (self.poll(job_id, system="source-b"), self.poll(job_id, dep="systems")):
+            self.assertEqual(forbidden[0], 404)
+            self.assertNotIn("private result", json.dumps(forbidden))
+        self.assertEqual(self.poll(job_id, dep="support")[0], 403)
+
+    def test_expired_queue_never_starts_and_expired_result_is_hidden_before_ttl_removal(self):
+        _, body = self.submit()
+        self.now += jobs.QUEUE_SECONDS
+        handlers.run_job(self.delivery(), self.context)
+        self.sdk.invoke_agent_runtime.assert_not_called()
+        self.assertEqual(self.poll(body["jobId"])[1]["error"], "JOB_START_DEADLINE")
+        self.now += jobs.RETENTION_SECONDS
+        self.assertEqual(self.poll(body["jobId"])[0], 404)
+        self.assertEqual(self.submit()[0], 409)
+
+    def test_lost_result_write_cannot_repeat_inference(self):
+        _, body = self.submit()
+        self.ledger.fail_commit = True
+        with self.assertRaises(ClientError):
+            handlers.run_job(self.delivery(), self.context)
+        handlers.run_job(self.delivery(), self.context)
+        self.assertEqual(self.poll(body["jobId"])[1]["state"], "running")
+        self.now += 30
+        self.assertEqual(self.poll(body["jobId"])[1]["error"], "JOB_OUTCOME_UNKNOWN")
+        self.sdk.invoke_agent_runtime.assert_called_once()
+
+    def test_pause_keeps_status_readable_and_stops_new_execution(self):
+        _, body = self.submit()
+        with patch.dict(os.environ, {"ACCEPTING_REQUESTS": "false"}):
+            self.assertEqual(self.submit()[0], 503)
+            handlers.run_job(self.delivery(), self.context)
+            self.assertEqual(self.poll(body["jobId"])[1]["error"], "INVOCATION_PAUSED")
+        self.sdk.invoke_agent_runtime.assert_not_called()

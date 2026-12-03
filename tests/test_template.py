@@ -22,13 +22,13 @@ class TemplateTests(unittest.TestCase):
 
     def test_initial_shape_and_explicit_log_retention(self):
         counts = Counter(r["Type"] for r in self.base.values())
-        self.assertEqual(counts["AWS::Lambda::Function"], 4)
-        self.assertEqual(counts["AWS::DynamoDB::Table"], 2)
+        self.assertEqual(counts["AWS::Lambda::Function"], 6)
+        self.assertEqual(counts["AWS::DynamoDB::Table"], 3)
         self.assertEqual(counts["AWS::BedrockAgentCore::Runtime"], 3)
         self.assertEqual(counts["AWS::BedrockAgentCore::Gateway"], 1)
         self.assertEqual(counts["AWS::BedrockAgentCore::GatewayTarget"], 1)
-        self.assertEqual(counts["AWS::ApiGatewayV2::Route"], 1)
-        self.assertEqual(counts["AWS::Logs::LogGroup"], 5)
+        self.assertEqual(counts["AWS::ApiGatewayV2::Route"], 2)
+        self.assertEqual(counts["AWS::Logs::LogGroup"], 7)
         self.assertEqual(counts["Custom::RuntimeLogRetention"], 4)
         for name in ("AWS::Scheduler::Schedule", "AWS::SQS::Queue", "AWS::CloudWatch::Alarm",
                      "AWS::BedrockAgentCore::Memory", "AWS::S3::Bucket"):
@@ -43,6 +43,65 @@ class TemplateTests(unittest.TestCase):
         text = generate.yaml_template(self.config)
         self.assertNotRegex(text, r"[&*]id\d{3}")
         self.assertEqual(self.base, yaml.safe_load(text)["Resources"])
+
+    def test_response_endpoints_and_worker_use_scoped_entry_points(self):
+        body = self.base["ResponseApi"]["Properties"]["Body"]
+        post = body["paths"]["/v1/departments/{departmentId}/invoke"]["post"]
+        get = body["paths"]["/v1/departments/{departmentId}/jobs/{jobId}"]["get"]
+        self.assertEqual(post["security"], get["security"])
+        spec = post["x-amazon-apigateway-integration"]
+        self.assertEqual(spec["responseTransferMode"], "STREAM")
+        self.assertTrue(spec["uri"]["Fn::Sub"][0].endswith("/response-streaming-invocations"))
+        self.assertEqual(self.base["Jobs"]["Properties"]["StreamSpecification"], {"StreamViewType": "KEYS_ONLY"})
+        mapping = self.base["JobEventSource"]["Properties"]
+        self.assertEqual(mapping["EventSourceArn"], generate.att("Jobs", "StreamArn"))
+        self.assertEqual(mapping["FunctionName"], generate.ref("JobWorker"))
+        self.assertEqual(self.base["JobWorker"]["Properties"]["ReservedConcurrentExecutions"], 2)
+        self.assertEqual(self.base["Invoke"]["Properties"]["Environment"],
+                         self.base["JobWorker"]["Properties"]["Environment"])
+        for name in ("ResponseBridge", "Authorizer"):
+            self.assertNotIn("bedrock-agentcore:InvokeAgentRuntime", json.dumps(self.base[name + "Role"]))
+
+    def test_haiku_grants_the_profile_and_limits_foundation_models_to_that_profile(self):
+        for profile, (sources, destinations) in generate.HAIKU_PROFILES.items():
+            for region in sources:
+                with self.subTest(profile=profile, region=region):
+                    resources = generate.stack({**self.config, "model": profile, "region": region})["Resources"]
+                    runtime = resources["DepartmentSalesRuntime"]["Properties"]
+                    self.assertEqual(runtime["EnvironmentVariables"]["MODEL_ID"], profile)
+                    role = resources["DepartmentSalesRole"]["Properties"]["Policies"][0]["PolicyDocument"]
+                    invokes = [entry for entry in role["Statement"] if entry.get("Action") == "bedrock:InvokeModel"]
+                    self.assertEqual(len(invokes), 2)
+                    self.assertIn("/" + profile, invokes[0]["Resource"]["Fn::Sub"])
+                    self.assertEqual(invokes[1]["Condition"],
+                                     {"StringEquals": {"bedrock:InferenceProfileArn": invokes[0]["Resource"]}})
+                    self.assertEqual([arn["Fn::Sub"].split("bedrock:")[1].split(":")[0]
+                                      for arn in invokes[1]["Resource"]], list(destinations))
+        with self.assertRaisesRegex(ValueError, "unsupported combination"):
+            generate.stack({**self.config, "model": "eu." + generate.HAIKU, "region": "us-east-1"})
+
+    def test_external_provider_settings_are_scoped_to_the_deployed_department(self):
+        cfg = copy.deepcopy(self.config)
+        providers = json.loads(Path("runtime-settings/providers.example.json").read_text(encoding="utf-8"))["providers"]
+        cfg["departments"]["sales"]["runtimeSettings"]["providers"] = providers
+        resources = generate.stack(cfg)["Resources"]
+        self.assertEqual(set(resources), set(self.base))
+        sales = resources["DepartmentSalesRuntime"]["Properties"]["EnvironmentVariables"]
+        self.assertEqual(set(json.loads(sales["EXTERNAL_MODELS"]["Fn::Sub"])), set(providers))
+        self.assertNotIn("EXTERNAL_MODELS", resources["DepartmentSupportRuntime"]["Properties"]["EnvironmentVariables"])
+        sales_policy = resources["DepartmentSalesSessionPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+        read = next(entry for entry in sales_policy if entry["Action"] == "secretsmanager:GetSecretValue")
+        self.assertIn("aws:AgentCoreRuntimeSourceArn", read["Condition"]["ArnEquals"])
+        self.assertEqual(len(read["Resource"]), 3)
+        self.assertNotIn("*", json.dumps(read["Resource"]))
+        cfg["costControl"] = {"inputUsdPerMillion": "1", "outputUsdPerMillion": "2"}
+        with self.assertRaisesRegex(ValueError, "provider costControl"):
+            generate.stack(cfg)
+        for provider in providers.values():
+            provider["costControl"] = cfg["costControl"]
+        sales = generate.stack(cfg)["Resources"]["DepartmentSalesRuntime"]["Properties"]["EnvironmentVariables"]
+        self.assertEqual(json.loads(sales["EXTERNAL_MODELS"]["Fn::Sub"])["openai"]["rates"],
+                         {"inputRate": 1000, "outputRate": 2000})
 
     def test_only_key_ledger_survives_stack_deletion(self):
         retained = [name for name, r in self.base.items() if r.get("DeletionPolicy") == "Retain"]

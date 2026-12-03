@@ -3,6 +3,7 @@ import json
 import re
 
 ROUTE = "POST /v1/departments/{departmentId}/invoke"
+JOB_ROUTE = "GET /v1/departments/{departmentId}/jobs/{jobId}"
 PROOF_HEADER = "x-department-proof"
 TOOL_NAME = "get_department_info"
 INITIAL_TARGET = "department-info"
@@ -12,6 +13,8 @@ MAX_PROMPT = 32 * 1024
 MAX_RESULT = 128 * 1024
 INVOKE_TIMEOUT = 28
 RUNTIME_BUDGET = 23
+EXTERNAL_PROVIDERS = ("anthropic", "gemini", "openai")
+PROVIDERS = ("bedrock", *EXTERNAL_PROVIDERS)
 
 
 def canonical(value):

@@ -1,18 +1,22 @@
 # 部署用 AgentCore Runtime の設計
 
-業務システムからの1リクエストで、許可された部署の Runtime を1回起動し、同じリクエストで結果を返す。初期部署は営業部、サポート部、システム部。部署ごとに Runtime、実行ロール、署名鍵、既存S3マウントと既存KBを複数対応付けられる。キー認証と会話履歴のDynamoDBテーブルは用途別に共有する。
+業務システムからの1リクエストで、許可された部署のRuntimeを最大1回起動する。結果は同期JSON、SSE、または非同期ジョブとして渡す。初期部署は営業部、サポート部、システム部。部署ごとにRuntime、実行ロール、署名鍵、既存S3マウントと既存KBを複数対応付けられる。キー認証、会話履歴、ジョブに用途別のDynamoDBテーブルを使う。
 
-## HTTP API と起動制御
+部署・システム・運用者の権限と検証の合格条件は[セキュリティと保護境界](docs/security.md)を参照。
+
+## API と起動制御
 
 | 処理 | 契約 |
 | --- | --- |
-| 入口 | POST /v1/departments/{departmentId}/invoke。JSONは prompt と任意の conversationId。入力上限32 KiB、応答上限128 KiB。 |
-| 認証 | HTTP APIのREQUEST authorizer、payload 2.0、キャッシュ0秒。X-Department-Keyの識別子で KEY# 行を強整合読み取りし、無作為な32バイト秘密のSHA-256、失効、期限、システム・部署を検査する。 |
-| 認可 | 呼び出しLambdaがAPI Gatewayの検証済みコンテキストから systemId と部署スコープを取り出し、パスの部署を許可表・固定Runtime ARN表と照合する。本文の主体、Runtime ARN、モデル、KB、RuntimeセッションIDは受け付けない。 |
-| 起動 | SDKの総試行回数は1。Runtime本体とDEFAULTエンドポイントを明示したIAM権限を起動Lambdaだけに付与する。Runtimeのリソースポリシーに起動Lambda以外の直接起動を拒否する文を置く。 |
-| 応答 | 正常時200で会話ID、結果、相関IDを返す。拒否403、入力不正400、会話不存在・期限切れ404、同時実行競合409、上流エラー502、期限超過504を統合Lambdaが返す。API Gateway自身の認証・統合エラー応答はサービス仕様に従う。 |
+| 入口 | POST /v1/departments/{departmentId}/invoke。JSONは prompt と任意の conversationId、provider、responseMode。入力上限32 KiB、Runtime応答上限128 KiB。GET /v1/departments/{departmentId}/jobs/{jobId} で状態と結果を取得する。 |
+| 認証 | HTTP APIとREST APIのREQUEST authorizerで同じキー検証を使う。キャッシュは両方とも0秒。X-Department-Keyの識別子で KEY# 行を強整合読み取りし、無作為な32バイト秘密のSHA-256、失効、期限、システム・部署を検査する。 |
+| 認可 | 呼び出しLambdaがAPI Gatewayの検証済みコンテキストから systemId と部署スコープを取り出し、パスの部署を許可表・固定Runtime ARN表と照合する。本文は `provider` でプロバイダを選択できる。認証主体、Runtime ARN、モデルID、KB、RuntimeセッションIDは設定と認可情報で決める。 |
+| 起動 | SDKのRuntime起動は1試行。Runtime本体とDEFAULTエンドポイントを明示したIAM権限を呼び出しLambdaとジョブワーカーに付与し、Runtimeのリソースポリシーで他の主体を拒否する。 |
+| 応答 | `sync` は従来の200 JSON、`stream` は開始と終端をSSEで送信、`async` は永続化後に202とジョブIDを返す。 [応答とエラーの契約](docs/invoke-api.md) |
 
-HTTP API統合の上限は30秒、起動Lambdaは28秒、Runtimeへ渡す処理予算は最大23秒。コールド起動や上流サービス遅延もこの時間に含む。APIのタイムアウトとRuntime停止の確定は別であり、履歴書き込みの応答が失われる場合もある。SDKの再試行とアプリの自動再実行を無効化する。利用者は相関IDを使ってCloudWatch Logsを確認してから、必要な場合に手動で再送する。長時間処理や再開が必要になった場合は、デュラブル実行を別途設計する。[HTTP APIの制限](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html) [Runtimeリソースポリシー](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/resource-based-policies.html) [Boto3 Retry設定](https://docs.aws.amazon.com/boto3/latest/guide/retries.html)
+API統合の上限は30秒、呼び出しLambdaは28秒、Runtimeへ渡す処理予算は全方式で最大23秒。REST APIのPOSTにはストリーミング統合を使い、Node.jsの `ResponseBridge` が同じ呼び出しLambdaに処理を委譲する。SSEは事前検証後に開始イベントを送り、Runtimeの最終JSONから終端イベントを作る。クライアント切断時もRuntimeや履歴書き込みが完了する場合がある。 [API Gatewayのストリーミング制約](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html) [Lambdaストリーミング統合](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode-lambda.html)
+
+非同期は `Jobs` への条件付き登録を受付とし、DynamoDB Streamsでキーだけを配送する。ワーカーは期限内の `queued` 行を条件付き更新で1回だけ取得し、台帳から入力を除いてからRuntimeを起動する。配送を再試行しても取得済みのジョブは再起動しない。Runtimeへの送信後にワーカーが止まった場合は期限後に結果不明を返す。ジョブ行はシステム・部署の組で分離し、24時間後は物理削除前でもAPIから取得できない。ワーカーは専用ロールと予約同時実行数2を持つ。Runtimeと予算は同期・SSEとも共有する。 [DynamoDB StreamsとLambda](https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-eventsourcemapping.html)
 
 キーの生値・ヘッダー、プロンプト、履歴、回答、KMS証明をログ出力しない。HTTP APIは要求ID、ルート、ステータス、所要時間のみを記録する。起動LambdaとRuntimeは同じ要求IDと部署、段階、結果分類を記録する。起動ログには原因調査用のサーバー導出セッションIDも記録する。LambdaとHTTP APIのロググループはCFnで180日。Runtimeの既定グループはサービスが作成する場合があるため、専用Lambdaが作成済み競合を許容しながら180日に設定する。稼働通知の設定は利用環境に委ねる。[既定Runtimeロググループ](https://docs.aws.amazon.com/cdk/api/v2/python/aws_cdk.aws_bedrockagentcore/IBedrockAgentRuntime.html)
 
@@ -36,13 +40,13 @@ V2 microVM ARM64で、CFnの PlatformVersion と FilesystemConfigurations[].S3Bu
 
 IAMは対象プレフィックスの ListBucket と配下の GetObject を許可し、別バケット・別プレフィックス・書き込みを明示拒否する。SSE-KMS時は設定した既存鍵のDecryptをリージョン内のS3経由に限定する。ListBucketのprefix条件はHeadBucketにも影響し得るため、実環境の疎通時にコールドマウントを確認する。バケットごとの許可プレフィックスを一覧制御でまとめ、同じバケットの別マウントも使えるようにする。Runtimeはモデルが選んだ固定 `contextFile` だけを読み、先頭2,000文字をツール結果にする。マウント自体はセッション初期化時に行う。
 
-同じリージョン・アカウントの既存KBを部署ごとに最大5件指定し、Retrieveを対応ARNに限定する。選択したKBから最大3件を検索する。検索の失敗や実行期限到達は呼び出しエラーとして扱う。RetrieveAndGenerateはKB単位のリソース制約を指定できない。初期の推論は同一リージョンのAmazon Nova Liteを非ストリームのConverseで呼ぶ。KBの取り込み内容は所有者が確認する。[CFn Runtime](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrockagentcore-runtime.html) [Runtimeファイルシステム](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html) [Bedrock IAM認可表](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html) [Nova Lite提供リージョン](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)
+同じリージョン・アカウントの既存KBを部署ごとに最大5件指定し、Retrieveを対応ARNに限定する。選択したKBから最大3件を検索する。検索の失敗や実行期限到達は呼び出しエラーとして扱う。RetrieveAndGenerateはKB単位のリソース制約を指定できない。初期の推論は同一リージョンのAmazon Nova Liteを非ストリームのConverseで呼ぶ。Claude Haiku 5.5を設定した場合は、対応する地理別推論プロファイルと、その候補リージョンの基盤モデルをIAMで許可する。KBの取り込み内容は所有者が確認する。[CFn Runtime](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrockagentcore-runtime.html) [Runtimeファイルシステム](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html) [Bedrock IAM認可表](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html) [Nova Lite提供リージョン](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)
 
 通常構成は重複する固定プレフィックスとKB IDを拒否する。承認された合成データの検証に限り、`environment: verification` と `allowSharedVerificationData: true` の両方を指定すると、部署間で同一の固定プレフィックスとKBを参照できる。同じ部署内の再指定と親子プレフィックスの重なりは、検証環境でも拒否する。Runtime・ロール・署名鍵・会話の分離は維持する。
 
 ## 部署別プロンプトとツール選択
 
-Runtimeは信頼済みの部署IDで `agents/<部署ID>.py` の `create_agent()` を選び、部署別プロンプトと許可済みツールを持つStrands Agentを作る。Strandsは質問・会話履歴からモデル呼び出しとツール実行を進める。Bedrockモデルは非ストリームのConverseを使い、既存タイムアウトと費用計上をその前後に適用する。資料・ツールの許可はデプロイ設定とIAMで決める。モデルが回答した場合はそのまま履歴を保存する。モデルがツールを選んだ場合だけ、許可済みのKB、固定のS3ファイル、またはGatewayターゲットを呼び出す。KB検索は元の質問を使い、モデルからリソースID・パス・任意の引数は受け取らない。ツール結果を次のConverseに渡し、2ラウンド・合計5操作・既存の同期期限の範囲で回答を得る。上限超過や不正なツール要求はエラーにする。[Amazon Novaのツール結果形式](https://docs.aws.amazon.com/nova/latest/userguide/tool-use-results.html)
+Runtimeは信頼済みの部署IDで `agents/<部署ID>.py` の `create_agent()` を選び、部署別プロンプトと許可済みツールを持つStrands Agentを作る。Strandsのエージェンティックループが質問・会話履歴から回答と必要なツールを選ぶ。`provider` を省略するとBedrock Converseを使う。外部プロバイダを選ぶ場合は部署設定のモデルを使い、V2セッション認証で該当する既存Secrets Managerシークレットだけを読む。認証情報と会話履歴をプロバイダ間で分離する。Lambdaが `responseMode` を解釈し、全方式でRuntime設定、履歴、ループを共有する。すべてのモデル呼び出しの前後にタイムアウトと、設定済みの場合は費用計上を適用する。資料・ツールの許可はデプロイ設定とIAMで決める。モデルが回答した場合はそのまま履歴を保存する。モデルがツールを選んだ場合だけ、許可済みのKB、固定のS3ファイル、またはGatewayターゲットを呼び出す。KB検索は元の質問を使い、モデルからリソースID・パス・任意の引数は受け取らない。ツール結果を次のモデル呼び出しに渡し、2ラウンド・合計5操作・既存の同期期限の範囲で回答を得る。上限超過や不正なツール要求はエラーにする。[Amazon Novaのツール結果形式](https://docs.aws.amazon.com/nova/latest/userguide/tool-use-results.html)
 
 ## 共有Gatewayのツール認可
 
@@ -58,11 +62,11 @@ Runtimeは信頼済みの部署IDで `agents/<部署ID>.py` の `create_agent()`
 
 ## 管理とコスト
 
-オプションの `costControl` はBedrock推論費用の計測を有効にします。上限は全体と部署別の設定行として予算台帳に保存します。各Converseの前に設定行と必要なUTC月次累計を強整合で読み、いずれかの上限に達したら拒否します。CloudFormationは設定行を更新せず、運用担当が上限を変更します。Converseの実行後は実測した入出力トークンを整数のnano USDに換算します。1回のHTTP呼び出しで推論が複数回あっても、各推論の使用量を別々に計上します。部署とセッションに限定した利用イベントの条件付き登録と、全体および当該Runtimeの月次累計の加算を同じDynamoDBトランザクションで実行します。使用量が不明な場合はエラーを返して、会話履歴へ成功ターンを保存しません。台帳にはプロンプトや回答を入れません。 [上限と運用](docs/operations.md#推論費用の月次上限)
+オプションの `costControl` は設定済みプロバイダの推論費用の計測を有効にします。上限は全体と部署別の設定行として予算台帳に保存します。各モデル呼び出しの前に設定行と必要なUTC月次累計を強整合で読み、いずれかの上限に達したら拒否します。CloudFormationは設定行を更新せず、運用担当が上限を変更します。呼び出し後は選択したモデルの設定単価で実測した入出力トークンを整数のnano USDに換算します。1回のHTTP呼び出しで推論が複数回あっても、各推論の使用量を別々に計上します。部署とセッションに限定した利用イベントの条件付き登録と、全体および当該Runtimeの月次累計の加算を同じDynamoDBトランザクションで実行します。使用量が不明な場合はエラーを返して、会話履歴へ成功ターンを保存しません。台帳にはプロンプトや回答を入れません。 [上限と運用](docs/operations.md#推論費用の月次上限)
 
-初期のLambdaは4個。認証、同期起動、初期ツール、既定Runtimeログ保持設定を個別ロールで動かす。DynamoDBはキー台帳と会話用を各1つ、AgentCore Gatewayと初期ターゲットは各1つ。API、Gateway、機密データテーブルを分けて権限を管理する。全管理対象と既存参照は [リソース一覧](docs/resources.md) を参照。
+初期のLambdaは6個。認証、呼び出し、SSEを含むREST応答、ジョブ実行、初期ツール、既定Runtimeログ保持設定を個別ロールで動かす。DynamoDBはキー台帳、会話、ジョブを各1つ、AgentCore Gatewayと初期ターゲットを各1つ作る。API、Gateway、機密データテーブルを分けて権限を管理する。 [リソース一覧](docs/resources.md)
 
-CFn YAMLは設定を1つ読み、部署ID・ターゲットIDから安定したLogical IDを生成する。RuntimeはPython 3.14のCodeZipを、LambdaはPython 3.12用の別のZIPを使用する。同一アカウント・リージョンの既存配布用S3で、別々のオブジェクトキーとVersionIdを固定する。Runtimeロールは部署資料のListBucket／GetObjectに加え、Runtime ZIPの正確なキーと版に限ってGetObjectVersionを許可する。Runtime ZIPにSSE-KMSを使う場合は `runtime.kmsKeyId` を指定し、S3経由の復号を、その鍵とS3の暗号化コンテキストに限定する。S3 Bucket Keyの暗号化コンテキストはバケットARNになるため、個別のキー・版の制限はS3ポリシーで維持する。[CodeConfiguration](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-bedrockagentcore-runtime-codeconfiguration.html) [S3のバージョン制約](https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html) [S3の暗号化コンテキスト](https://docs.aws.amazon.com/AmazonS3/latest/userguide/specifying-kms-encryption.html)
+CFn YAMLは設定を1つ読み、部署ID・ターゲットIDから安定したLogical IDを生成する。RuntimeはPython 3.14のCodeZipを、LambdaはPython 3.12とNode.js 22のコードを含む別のZIPを使用する。同一アカウント・リージョンの既存配布用S3で、別々のオブジェクトキーとVersionIdを固定する。Runtimeロールは部署資料のListBucket／GetObjectに加え、Runtime ZIPの正確なキーと版に限ってGetObjectVersionを許可する。Runtime ZIPにSSE-KMSを使う場合は `runtime.kmsKeyId` を指定し、S3経由の復号を、その鍵とS3の暗号化コンテキストに限定する。S3 Bucket Keyの暗号化コンテキストはバケットARNになるため、個別のキー・版の制限はS3ポリシーで維持する。[CodeConfiguration](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-bedrockagentcore-runtime-codeconfiguration.html) [S3のバージョン制約](https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html) [S3の暗号化コンテキスト](https://docs.aws.amazon.com/AmazonS3/latest/userguide/specifying-kms-encryption.html)
 
 既存S3・KBと配布用S3はスタック外。スタックで作成したキー台帳には削除・置換時の Retain を指定する。再デプロイでは `existingKeyLedgerName` に残したテーブル名を指定でき、同一アカウント・リージョンの外部参照として扱う。Authorizer の `KEY#` GetItem とターゲットの `NONCE#` PutItem はそのテーブルARNに限定し、`KeyLedgerName` 出力で参照先を確認できる。会話テーブル、有効化時の予算台帳、新規ログは削除する。RuntimeログにはスタックARNを所有タグとして付け、共通のログLambdaを使う後処理が全Runtimeの削除後に所有タグの一致したグループだけを削除する。CloudFormationが管理する他リソースとKMS鍵も削除対象で、KMS鍵は削除待機期間に入る。運用と削除後の確認は [展開手順](docs/operations.md) を参照。
 
