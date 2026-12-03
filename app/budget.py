@@ -1,4 +1,4 @@
-"""Monthly Bedrock inference budgets in integer nano USD."""
+"""Monthly inference budgets in integer nano USD."""
 import hashlib
 import re
 from datetime import datetime, timezone

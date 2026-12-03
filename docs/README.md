@@ -4,13 +4,16 @@
 | --- | --- |
 | [プロジェクト概要](../README.md) | 用途、初期3部署、構成の入口 |
 | [設計書](../DESIGN.md) | HTTP API、認可、CodeZipとデータ境界、ログ、保持、削除 |
+| [セキュリティと保護境界](security.md) | 守る資産、主体、制御箇所、残る経路、確認条件 |
 | [資料一覧](README.md) | リポジトリの公開資料への入口 |
-| [デプロイ手順](deployment.md) | 展開・検証・費用の参照先 |
-| [デプロイと運用](operations.md) | ZIPの版と暗号化、AWSでの作成・削除・キー台帳再利用の検証結果、疎通手順 |
+| [CDKデプロイ手順](deployment.md) | 標準のデプロイ経路と実行順 |
+| [デプロイ設定の準備](deployment-config.md) | 事前に用意するAWSリソースとconfig.jsonの設定項目 |
+| [デプロイ後の運用](operations.md) | 疎通、予算設定、キー台帳の再利用、検証環境の削除 |
 | [システム別キーの運用](key-operations.md) | キーの発行、DynamoDB登録、ローテーション、部署追加、失効 |
 | [部署Runtimeの呼び出しAPI](invoke-api.md) | Pleasanter／Python向けのリクエスト、応答、接続例 |
 | [部署Runtimeのシーケンス仕様](sequences.md) | API Gatewayの受付、Runtimeの起動、部署Runtime別・全体の月次上限の判定と使用量の記録、モデルによる資料・ツールの選択、共有Gatewayの認可 |
 | [部署別のOpenTelemetry](telemetry.md) | OTelの設定とCloudWatchでの確認 |
+| [外部プロバイダの部署設定例](../runtime-settings/providers.example.json) | Anthropic・Gemini・OpenAIのモデルIDとシークレット参照名の書式 |
 | [営業部のRuntime設定例](../runtime-settings/sales.json) | OTelの初期設定 |
 | [サポート部のRuntime設定例](../runtime-settings/support.json) | OTelの初期設定 |
 | [部署別の月次上限の設定例](examples/sales-budget-item.json) と [参照用キー](examples/sales-budget-key.json) | DynamoDBの営業部Runtime上限と確認・解除に使うキー |
@@ -22,6 +25,6 @@
 | [営業部のエージェント設定](../agents/sales.py) | 営業部のStrands Agentと応答方針 |
 | [サポート部のエージェント設定](../agents/support.py) | サポート部のStrands Agentと応答方針 |
 | [システム部のエージェント設定](../agents/systems.py) | システム部のStrands Agentと応答方針 |
-| [全体構成図](architecture/01-overview.png) | HTTP APIを経由する同期実行と会話履歴 |
-| [部署権限・データ・ツール構成図](architecture/02-data-and-tools.png) | 部署データ、モデルが選んだツール、任意の予算台帳とOTel送信先、共有Gatewayの認可境界 |
+| [全体構成図](architecture/01-overview.png) | HTTP APIとREST API、同期JSON・SSE・非同期ジョブから部署Runtimeへの経路 |
+| [部署権限・データ・ツール構成図](architecture/02-data-and-tools.png) | 部署データ、モデルが選んだツール、任意の予算台帳・OTel送信先・外部推論先、共有Gatewayの認可境界 |
 | [編集用構成図](architecture/department-agentcore.drawio) | 構成図2ページの編集元 |

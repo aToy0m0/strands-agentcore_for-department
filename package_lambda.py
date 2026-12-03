@@ -4,7 +4,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parent
-MODULES = ("__init__", "contracts", "handlers", "log_retention", "proof", "tools")
+MODULES = ("__init__", "contracts", "handlers", "jobs", "log_retention", "proof", "tools")
 
 
 def main():
@@ -12,8 +12,7 @@ def main():
     out.mkdir(exist_ok=True)
     path = out / "lambda.zip"
     with ZipFile(path, "w") as archive:
-        for module in MODULES:
-            name = f"app/{module}.py"
+        for name in (*(f"app/{module}.py" for module in MODULES), "response_stream.js"):
             info = ZipInfo(name)
             info.compress_type = ZIP_DEFLATED
             info.external_attr = 0o100644 << 16
