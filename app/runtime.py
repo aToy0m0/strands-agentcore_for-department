@@ -14,11 +14,11 @@ from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.config import Config
 
-from .contracts import MAX_PROMPT, PROOF_HEADER, canonical, strict_json, text_bytes
+from .contracts import MAX_PROMPT, PROOF_HEADER, PROVIDERS, canonical, strict_json, text_bytes
 from .history import HistoryConflict, HistoryMissing, append, load
 from .budget import BudgetExceeded, InvalidBudgetLimit, UsageUnavailable, assert_can_invoke, month_key, record_usage
 from .proof import make
-from .strands_runtime import RequestModel, run_agent
+from .strands_runtime import RequestModel, model_adapter, run_agent
 from .telemetry import RequestTelemetry
 
 HTTP_MAX = 256 * 1024
@@ -37,10 +37,13 @@ def timeout(deadline, cap):
     return wait
 
 
+def client_config(deadline, cap):
+    return Config(connect_timeout=2, read_timeout=timeout(deadline, cap) - 2,
+                  retries={"total_max_attempts": 1})
+
+
 def client(session, service, deadline, cap):
-    return session.client(service, config=Config(
-        connect_timeout=2, read_timeout=timeout(deadline, cap) - 2,
-        retries={"total_max_attempts": 1}))
+    return session.client(service, config=client_config(deadline, cap))
 
 
 def mcp_request(session, url, message, deadline, proof=None):
@@ -155,8 +158,9 @@ def read_mcp_events(stream, rpc_id, deadline):
 
 def run(payload, config=os.environ):
     try:
-        if (type(payload) is not dict or set(payload) != {
-                "prompt", "deadline", "requestId", "historySession", "newConversation"}
+        required = {"prompt", "deadline", "requestId", "historySession", "newConversation"}
+        if (type(payload) is not dict or not required <= set(payload) <= required | {"provider"}
+                or payload.get("provider", "bedrock") not in PROVIDERS
                 or type(payload["newConversation"]) is not bool
                 or not isinstance(payload["historySession"], str)
                 or not re.fullmatch(r"[a-f0-9]{64}", payload["historySession"])
@@ -169,6 +173,7 @@ def run(payload, config=os.environ):
     except (ValueError, TypeError):
         return {"ok": False, "error": "INVALID_REQUEST"}
     deadline = payload["deadline"]
+    provider = payload.get("provider", "bedrock")
     request_id = payload["requestId"]
     department = config["DEPARTMENT"]
     stage, outcome, session = "start", "UPSTREAM_FAILURE", None
@@ -176,6 +181,15 @@ def run(payload, config=os.environ):
     observe = otel.span if otel else lambda _name: nullcontext()
     try:
         timeout(deadline, 23)
+        stage = "model_configuration"
+        external = None
+        if provider != "bedrock":
+            external = strict_json(config.get("EXTERNAL_MODELS", "{}")).get(provider)
+            if external is None:
+                outcome = "PROVIDER_NOT_ENABLED"
+                LOG.info("requestId=%s department=%s stage=%s result=%s", request_id, department, stage, outcome)
+                return {"ok": False, "error": outcome}
+        model_id = external["modelId"] if external is not None else config["MODEL_ID"]
         session = boto3.Session()
         stage = "history_read"
         LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)
@@ -186,7 +200,7 @@ def run(payload, config=os.environ):
             previous, turns = load(ddb, table, partition, payload["newConversation"], deadline)
         budget_table = config.get("BUDGET_TABLE")
         if budget_table:
-            budget = strict_json(config["BUDGET_SETTINGS"])
+            budget = external["rates"] if external is not None else strict_json(config["BUDGET_SETTINGS"])
         messages = []
         now = int(time.time())
         if previous and previous["expiresAt"] <= now:
@@ -211,7 +225,7 @@ def run(payload, config=os.environ):
                 stage = "budget_record"
                 event_id = request_id if step == 0 else f"{request_id}:{step}"
                 record_usage(ddb, budget_table, month, department, payload["historySession"], event_id,
-                             config["MODEL_ID"], usage, budget, budget_at)
+                             model_id, usage, budget, budget_at)
             if time.time() >= deadline:
                 raise Deadline("Runtime result deadline")
 
@@ -223,8 +237,22 @@ def run(payload, config=os.environ):
                 return execute_tool(session, deadline, config, operation, value, prompt)
 
         budget_at = month = None
-        model = RequestModel(session, config["MODEL_ID"], lambda: client(session, "bedrock-runtime", deadline, 12),
-                             before_model, after_model, observe)
+        api_key = None
+        if external is not None:
+            stage = "provider_credentials"
+            with observe(stage):
+                secret = client(session, "secretsmanager", deadline, 5).get_secret_value(
+                    SecretId=external["secretArn"], VersionStage="AWSCURRENT")
+                api_key = secret.get("SecretString")
+                if not isinstance(api_key, str) or not 1 <= len(api_key) <= 4096 or not api_key.isascii() \
+                        or not api_key.isprintable() or any(char.isspace() for char in api_key):
+                    raise ValueError("provider credential must be a plain API key")
+        model = RequestModel(
+            model_id, lambda token_limit: model_adapter(
+                provider, model_id, token_limit, session, api_key, lambda: client_config(deadline, 12),
+            ),
+            lambda: timeout(deadline, 12), before_model, after_model, observe,
+        )
         answer = run_agent(department, model, messages, tool_catalog(config), execute, prompt)
         stage = "history_commit"
         LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)

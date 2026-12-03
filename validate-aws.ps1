@@ -89,8 +89,13 @@ try {
         } elseif ($runtimeZipInfo.Encryption -cne 'AES256') {
             throw 'Set the Runtime ZIP KMS key ID for an SSE-KMS object.'
         }
-        aws bedrock get-foundation-model --model-identifier $settings.model @awsOptions | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Bedrock foundation model check failed.' }
+        if ($settings.model -match '^(us|eu|au)\.anthropic\.') {
+            $profileStatus = aws bedrock get-inference-profile --inference-profile-identifier $settings.model @awsOptions --query status --output text
+            if ($LASTEXITCODE -ne 0 -or $profileStatus -ne 'ACTIVE') { throw 'Bedrock inference profile must be ACTIVE.' }
+        } else {
+            aws bedrock get-foundation-model --model-identifier $settings.model @awsOptions | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Bedrock foundation model check failed.' }
+        }
         foreach ($department in $settings.departments.PSObject.Properties.Value) {
             $knowledgeBases = if ($department.PSObject.Properties['knowledgeBases']) {
                 $department.knowledgeBases

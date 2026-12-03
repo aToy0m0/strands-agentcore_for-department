@@ -1,11 +1,14 @@
 """Run a department Strands agent within the existing request and budget limits."""
+import asyncio
 import logging
 import re
+from contextlib import aclosing, asynccontextmanager
 from importlib import import_module
 
 from strands import tool
 from strands.hooks import AfterToolCallEvent, BeforeToolsEvent
 from strands.models import BedrockModel
+from strands.models.model import Model
 
 from agents import build_agent
 from .contracts import DEPARTMENT
@@ -17,28 +20,74 @@ MAX_TOOL_CALLS = 5
 logging.getLogger("strands").setLevel(logging.CRITICAL + 1)
 
 
-class RequestModel(BedrockModel):
-    """Wrap SDK inference with a per-call timeout and budget callbacks."""
+@asynccontextmanager
+async def model_adapter(provider, model_id, max_tokens, session, api_key, bedrock_config):
+    if provider == "bedrock":
+        yield BedrockModel(boto_session=session, boto_client_config=bedrock_config(),
+                           model_id=model_id, max_tokens=max_tokens, streaming=False,
+                           use_native_token_count=False)
+        return
+    if provider == "anthropic":
+        from anthropic import AsyncAnthropic
+        from strands.models.anthropic import AnthropicModel
 
-    def __init__(self, session, model_id, new_client, before_call, after_call, observe):
-        super().__init__(boto_session=session, model_id=model_id, streaming=False, use_native_token_count=False)
-        self.new_client = new_client
+        async with AsyncAnthropic(api_key=api_key, max_retries=0, base_url="https://api.anthropic.com") as client:
+            yield AnthropicModel(client=client, model_id=model_id, max_tokens=max_tokens)
+        return
+    if provider == "gemini":
+        from google import genai
+        from strands.models.gemini import GeminiModel
+
+        yield GeminiModel(
+            model_id=model_id, params={"max_output_tokens": max_tokens},
+            client_args={"api_key": api_key, "vertexai": False, "http_options": genai.types.HttpOptions(
+                base_url="https://generativelanguage.googleapis.com",
+                retry_options=genai.types.HttpRetryOptions(attempts=1),
+            )},
+        )
+        return
+    if provider == "openai":
+        from strands.models.openai import OpenAIModel
+
+        yield OpenAIModel(model_id=model_id, params={"max_completion_tokens": max_tokens},
+                          client_args={"api_key": api_key, "max_retries": 0, "base_url": "https://api.openai.com/v1"})
+        return
+    raise ValueError("unsupported provider")
+
+
+class RequestModel(Model):
+    """Apply the same deadline and budget checks to every inference round."""
+
+    def __init__(self, model_id, adapter, timeout, before_call, after_call, observe):
+        self.config = {"model_id": model_id}
+        self.adapter = adapter
+        self.timeout = timeout
         self.before_call = before_call
         self.after_call = after_call
         self.observe = observe
         self.calls = 0
 
+    def update_config(self, **model_config):
+        self.config.update(model_config)
+
+    def get_config(self):
+        return self.config
+
+    async def structured_output(self, *args, **kwargs):
+        raise NotImplementedError("the department agent uses tool calls and text responses")
+
     async def stream(self, *args, **kwargs):
         if self.calls > MAX_TOOL_ROUNDS:
             raise ValueError("model execution limit")
         self.before_call()
-        self.client = self.new_client()
         usage = None
         with self.observe("model"):
-            async for event in super().stream(*args, **kwargs):
-                if "usage" in event.get("metadata", {}):
-                    usage = event["metadata"]["usage"]
-                yield event
+            async with asyncio.timeout(self.timeout()), self.adapter(self.config["max_tokens"]) as model:
+                async with aclosing(model.stream(*args, **kwargs)) as events:
+                    async for event in events:
+                        if "usage" in event.get("metadata", {}):
+                            usage = event["metadata"]["usage"]
+                        yield event
         self.after_call(self.calls, usage)
         self.calls += 1
 

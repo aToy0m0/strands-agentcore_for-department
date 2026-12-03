@@ -6,42 +6,69 @@
 
 ```mermaid
 sequenceDiagram
-    participant C as Pleasanter / Python
-    participant A as API Gateway HTTP API
+    participant C as 業務システム
+    participant A as API Gateway
     participant O as Authorizer Lambda
     participant K as DynamoDB キー台帳
+    participant B as REST 応答ブリッジ
     participant I as 呼び出し Lambda
+    participant J as DynamoDB ジョブ台帳
+    participant W as ジョブワーカー
     participant R as 部署 AgentCore Runtime
-    participant H as DynamoDB 会話履歴
 
-    C->>A: POST 部署パス、X-Department-Key、JSON本文
-    alt キーヘッダー欠落
-        A-->>C: 401
-    else キーヘッダーあり
-        A->>O: システムキーの認証
-        opt キー形式が有効
-            O->>K: KEY#kid を強整合で取得
-            K-->>O: ハッシュ、許可部署、期限、失効状態
+    C->>A: POST 部署パス、X-Department-Key、JSON
+    A->>O: システムキーを検証
+    O->>K: KEY#kid を強整合で取得
+    K-->>O: ハッシュ、期限、失効、部署スコープ
+    O-->>A: 認証判定
+    alt 認証拒否
+        A-->>C: Gatewayの認証エラー
+    else 認証済み
+        alt REST APIのPOST
+            A->>B: InvokeWithResponseStream
+            B->>I: 検証済みの認証コンテキストと入力
+        else 既存HTTP API
+            A->>I: 検証済みの認証コンテキストと入力
         end
-        O-->>A: 認証判定（許可時は systemId と許可部署）
-        alt 認証拒否
-            A-->>C: 403
-        else 認証成功
-            A->>I: 部署パス、本文、認証コンテキスト
-            I->>I: 部署の許可、受付状態、入力を確認
-            alt 部署拒否、受付停止、または入力不正
-                I-->>A: 403、503、または400
-                A-->>C: エラー応答
-            else 呼び出し可能
-                I->>R: 対象部署のDEFAULTを同期起動
-                R->>H: 継続時は有効な履歴を読む
-                R->>R: 推論し、モデルが選んだ資料・ツールだけを呼ぶ
-                opt 成功時
-                    R->>H: 成功ターンを保存
+        I->>I: 部署認可・受付状態・入力を確認
+        alt 拒否または不正
+            I-->>C: JSONエラー（API Gateway経由）
+        else sync
+            I->>R: 対象部署のDEFAULTを起動
+            R-->>I: 最終結果
+            I-->>C: JSON（API Gateway経由）
+        else stream（REST）
+            I-->>B: 事前検証成功
+            B-->>C: started（API Gateway経由のSSE）
+            B->>I: 残り時間内で実行
+            I->>R: 同じ対象部署のDEFAULTを起動
+            R-->>I: 最終結果
+            I-->>B: 結果またはエラー
+            B-->>C: result／invocation_error（SSE）
+        else async
+            I->>J: システム・部署別キーで条件付き登録
+            J-->>I: 保存済み
+            I-->>C: 202とジョブID（API Gateway経由）
+            par 非同期処理
+                J-->>W: DynamoDB Streamsでキーを配送
+                W->>J: 期限内に実行権を条件付きで取得
+                opt 取得成功
+                    W->>R: 同じ対象部署のDEFAULTを起動
+                    R-->>W: 最終結果
+                    W->>J: 結果と状態を条件付きで保存
                 end
-                R-->>I: 処理結果（上限到達時は 429 に変換）
-                I-->>A: 最終結果またはエラー
-                A-->>C: 同じHTTPリクエストで応答
+            and クライアントの照会
+                loop 終端状態まで
+                    C->>A: GET ジョブIDとシステムキー
+                    A->>O: 同じキー認証を実行
+                    O->>K: キーを強整合で確認
+                    K-->>O: 現在のキー状態
+                    O-->>A: 認証判定
+                    A->>I: 認証済みの照会
+                    I->>J: システム・部署別キーで強整合読み取り
+                    J-->>I: 状態と保存済み結果
+                    I-->>C: 状態と結果（API Gateway経由）
+                end
             end
         end
     end
@@ -49,7 +76,7 @@ sequenceDiagram
 
 ## Runtimeの起動と内部処理
 
-呼び出しLambdaは対象部署の `DEFAULT` エンドポイントを同期で呼びます。新規会話では会話IDを採番し、部署ID、認証済み `systemId`、会話IDからRuntimeのセッションIDを導出します。同じ会話のセッションが稼働中なら、その実行環境を再利用します。 [AWSのセッション仕様](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-sessions.html)
+呼び出しLambdaとジョブワーカーは、同じ関数で対象部署の `DEFAULT` エンドポイントを同期で呼びます。新規会話では会話IDを採番し、部署ID、認証済み `systemId`、会話IDからRuntimeのセッションIDを導出します。外部プロバイダ指定時はプロバイダ名も導出に含めます。同じ会話のセッションが稼働中なら、その実行環境を再利用します。 [AWSのセッション仕様](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-sessions.html)
 
 ```mermaid
 sequenceDiagram
@@ -57,10 +84,11 @@ sequenceDiagram
     participant H as API Gateway
     participant L as 呼び出しLambda
     participant A as 部署 AgentCore Runtime V2（Python実行）
-    participant M as Bedrock基盤モデル
+    participant M as 選択したモデルAPI
     participant D as DynamoDB 会話履歴
     participant B as DynamoDB 予算台帳
     participant W as CloudWatch / X-Ray
+    participant Q as Secrets Manager
     box AliceBlue 資料参照・ツール連携
         participant S as 部署資料用S3（複数可）
         participant K as 部署Knowledge Base（複数可）
@@ -70,8 +98,8 @@ sequenceDiagram
 
     C->>H: POST /v1/departments/{departmentId}/invoke
     H->>L: 認証成功後、本文と認証コンテキストを渡す
-    L->>L: 部署・systemId・会話IDからセッションIDを導出
-    L->>A: InvokeAgentRuntime（DEFAULT）
+    L->>L: 部署・systemId・会話ID・外部providerでセッションIDを導出
+    L->>A: InvokeAgentRuntime（DEFAULT、provider）
     alt セッションが稼働中
         A->>A: 既存の実行環境に POST /invocations
     else 新規セッションまたは実行環境が終了済み
@@ -79,12 +107,24 @@ sequenceDiagram
         A->>S: 設定済みのS3プレフィックスを読み取り専用でマウント
         A->>A: CodeZipのPythonを起動し、POST /invocations
     end
+    opt 外部provider指定
+        A->>A: 部署の許可済みプロバイダとモデルを照合
+        break 部署で未設定
+            A-->>L: PROVIDER_NOT_ENABLED
+            L-->>H: 403
+            H-->>C: 403 PROVIDER_NOT_ENABLED
+        end
+    end
     opt 会話の続き
         A->>D: 有効な直近最大6ターンを取得
         D-->>A: 質問と回答の履歴
     end
+    opt 許可された外部provider
+        A->>Q: 当該プロバイダのキーを取得
+        Q-->>A: APIキー
+    end
     A->>A: 部署別PythonでStrands Agentを組み立てる
-    loop 回答が確定するまで（Converse最大3回）
+    loop 回答が確定するまで（モデル呼び出し最大3回）
         opt 推論費用の計測が有効
             A->>B: 全体・当該Runtimeの上限設定と必要なUTC月次累計を強整合で読む
             B-->>A: 設定値と累積推論費用
@@ -94,7 +134,7 @@ sequenceDiagram
                 H-->>C: 429 MODEL_BUDGET_EXCEEDED
             end
         end
-        A->>M: StrandsからConverse（部署別プロンプト・履歴・ツール定義と結果）
+        A->>M: StrandsからBedrock Converseまたは外部API（部署別プロンプト・履歴・ツール定義と結果）
         M-->>A: 回答またはツール要求、実測トークン数
         opt 推論費用の計測が有効
             break 使用量が不明
@@ -128,13 +168,13 @@ sequenceDiagram
         A-)W: イベント・トレース・メトリクスをバックグラウンド送信
     end
     A-->>L: 回答を同期で返す
-    L-->>H: 回答、conversationId、requestId
+    L-->>H: chatまたはtask形式の回答、conversationId、requestId
     H-->>C: 元のHTTPリクエストに応答
 ```
 
 図の `alt` は条件分岐です。この図では、稼働中のセッションを再利用するか、新しく起動するかのどちらかに進みます。
 
-Strandsが最初のConverseで最終回答を受け取った場合は、S3ファイル読み取り・KB検索・Gateway呼び出しを省略します。S3のマウント自体はセッションの初期化で行います。ツールが選ばれた場合はモデルが指定した順で実行し、結果を次のConverseに渡します。図ではS3を先に示していますが、KB検索との順序に依存はありません。ツールは最大2ラウンド・合計5操作、Runtimeの処理予算は最大23秒です。上限超過・不正なツール要求・上流障害では会話に成功ターンを保存しません。 [Runtime実装](../app/runtime.py) [呼び出しLambda実装](../app/handlers.py)
+Strandsが最初のモデル呼び出しで最終回答を受け取った場合は、S3ファイル読み取り・KB検索・Gateway呼び出しを省略します。S3のマウント自体はセッションの初期化で行います。ツールが選ばれた場合はモデルが指定した順で実行し、結果を次のモデル呼び出しに渡します。図ではS3を先に示していますが、KB検索との順序に依存はありません。ツールは最大2ラウンド・合計5操作、Runtimeの処理予算は最大23秒です。上限超過・不正なツール要求・上流障害では会話に成功ターンを保存しません。 [Runtime実装](../app/runtime.py) [呼び出しLambda実装](../app/handlers.py)
 
 ## Runtime内部のツール認可
 
