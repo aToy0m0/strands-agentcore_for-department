@@ -9,7 +9,7 @@ from botocore.exceptions import ClientError
 
 from app import handlers, jobs
 from app.contracts import JOB_ROUTE
-from test_api import ENV, event, rest_event, runtime_response
+from test_api import ENV, event, runtime_response
 
 
 def fail(operation, item=None):
@@ -84,8 +84,7 @@ class JobsTests(unittest.TestCase):
         return result["statusCode"], json.loads(result["body"])
 
     def poll(self, job_id, *, dep="sales", system="source-a"):
-        request = event(dep=dep, system=system)
-        request["routeKey"] = JOB_ROUTE
+        request = event(dep=dep, system=system, route=JOB_ROUTE)
         request["pathParameters"]["jobId"] = job_id
         result = handlers.invoke(request, self.context)
         return result["statusCode"], json.loads(result["body"])
@@ -109,8 +108,8 @@ class JobsTests(unittest.TestCase):
         result = self.poll(job_id)[1]
         self.assertEqual((result["state"], result["result"]), ("succeeded", {"answer": "private result"}))
         self.assertNotIn("data", next(iter(self.ledger.rows.values())))
-        stream = rest_event({"prompt": "test", "conversationId": "a" * 32, "provider": "openai",
-                             "responseMode": "stream"})
+        stream = event({"prompt": "test", "conversationId": "a" * 32, "provider": "openai",
+                        "responseMode": "stream"})
         stream["streamDeadline"] = self.now + 23
         self.assertEqual(handlers.invoke(stream, self.context)["statusCode"], 200)
         self.assertEqual(handlers.invoke(event({"prompt": "test", "conversationId": "a" * 32,

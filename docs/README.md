@@ -3,11 +3,11 @@
 | 資料 | 役割 |
 | --- | --- |
 | [プロジェクト概要](../README.md) | 用途、初期3部署、構成の入口 |
-| [設計書](../DESIGN.md) | HTTP API、認可、CodeZipとデータ境界、ログ、保持、削除 |
+| [設計書](../DESIGN.md) | 部署 REST API、認可、CodeZipとデータ境界、ログ、保持、削除 |
 | [セキュリティと保護境界](security.md) | 守る資産、主体、制御箇所、残る経路、確認条件 |
 | [資料一覧](README.md) | リポジトリの公開資料への入口 |
 | [CDKデプロイ手順](deployment.md) | 標準のデプロイ経路と実行順 |
-| [デプロイ設定の準備](deployment-config.md) | 事前に用意するAWSリソースとconfig.jsonの設定項目 |
+| [デプロイ設定の準備](deployment-config.md) | 事前に用意するAWSリソース、Bedrockのモデル・推論先、config.jsonの設定例 |
 | [デプロイ後の運用](operations.md) | 疎通、予算設定、キー台帳の再利用、検証環境の削除 |
 | [システム別キーの運用](key-operations.md) | キーの発行、DynamoDB登録、ローテーション、部署追加、失効 |
 | [部署Runtimeの呼び出しAPI](invoke-api.md) | Pleasanter／Python向けのリクエスト、応答、接続例 |
@@ -25,6 +25,6 @@
 | [営業部のエージェント設定](../agents/sales.py) | 営業部のStrands Agentと応答方針 |
 | [サポート部のエージェント設定](../agents/support.py) | サポート部のStrands Agentと応答方針 |
 | [システム部のエージェント設定](../agents/systems.py) | システム部のStrands Agentと応答方針 |
-| [全体構成図](architecture/01-overview.png) | HTTP APIとREST API、同期JSON・SSE・非同期ジョブから部署Runtimeへの経路 |
+| [全体構成図](architecture/01-overview.png) | 部署 REST APIから同期JSON・SSE・非同期ジョブで部署Runtimeへ至る経路 |
 | [部署権限・データ・ツール構成図](architecture/02-data-and-tools.png) | 部署データ、モデルが選んだツール、任意の予算台帳・OTel送信先・外部推論先、共有Gatewayの認可境界 |
 | [編集用構成図](architecture/department-agentcore.drawio) | 構成図2ページの編集元 |

@@ -29,22 +29,12 @@
 | `Gateway` | `AWS::BedrockAgentCore::Gateway` | 共有IAM認証MCP Gateway | 作成。増設でも共有。削除対象 |
 | `GatewayRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。増設でも共有。削除対象 |
 | `GatewayTargetsPolicy` | `AWS::IAM::Policy` | Gateway送信先の呼び出し許可 | 作成。増設で設定・参照を更新。削除対象 |
-| `HttpApi` | `AWS::ApiGatewayV2::Api` | 業務システム用HTTP API | 作成。増設でも共有。削除対象 |
-| `HttpApiIntegration` | `AWS::ApiGatewayV2::Integration` | Lambdaプロキシ統合 | 作成。増設でも共有。削除対象 |
-| `HttpApiLog` | `AWS::Logs::LogGroup` | 180日の運用ログ | 作成。増設でも共有。削除対象 |
-| `HttpApiStage` | `AWS::ApiGatewayV2::Stage` | HTTP APIのステージ | 作成。増設で設定・参照を更新。削除対象 |
-| `HttpAuthorizer` | `AWS::ApiGatewayV2::Authorizer` | キャッシュなしのREQUEST authorizer | 作成。増設でも共有。削除対象 |
 | `InitialTarget` | `AWS::BedrockAgentCore::GatewayTarget` | 初期Lambdaツール登録 | 作成。増設でも共有。削除対象 |
 | `Invoke` | `AWS::Lambda::Function` | 認可済み部署のRuntime起動とジョブ受付・照会 | 作成。増設で設定・参照を更新。削除対象 |
-| `InvokeAuthorizer` | `AWS::Lambda::Permission` | 指定APIからのLambda起動 | 作成。増設でも共有。削除対象 |
-| `InvokeHttpPermission` | `AWS::Lambda::Permission` | 指定APIからのLambda起動 | 作成。増設でも共有。削除対象 |
 | `InvokeLog` | `AWS::Logs::LogGroup` | 180日の運用ログ | 作成。増設でも共有。削除対象 |
 | `InvokeRestPermission` | `AWS::Lambda::Permission` | 指定APIからのLambda起動 | 作成。増設でも共有。削除対象 |
 | `InvokeRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。増設で設定・参照を更新。削除対象 |
-| `InvokeRoute` | `AWS::ApiGatewayV2::Route` | 認証付きHTTPルート | 作成。増設でも共有。削除対象 |
 | `JobEventSource` | `AWS::Lambda::EventSourceMapping` | ジョブ台帳のキーをワーカーへ配送 | 作成。増設でも共有。削除対象 |
-| `JobHttpPermission` | `AWS::Lambda::Permission` | 指定APIからのLambda起動 | 作成。増設でも共有。削除対象 |
-| `JobRoute` | `AWS::ApiGatewayV2::Route` | 認証付きHTTPルート | 作成。増設でも共有。削除対象 |
 | `JobWorker` | `AWS::Lambda::Function` | 永続ジョブから認可済み部署のRuntimeを起動 | 作成。増設でも共有。削除対象 |
 | `JobWorkerLog` | `AWS::Logs::LogGroup` | 180日の運用ログ | 作成。増設でも共有。削除対象 |
 | `JobWorkerRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。増設でも共有。削除対象 |
@@ -52,7 +42,7 @@
 | `KeyLedger` | `AWS::DynamoDB::Table` | システムキー・認可と短寿命nonce | 作成。増設でも共有。削除時はキー台帳を保持 |
 | `ResponseApi` | `AWS::ApiGateway::RestApi` | 3方式を受け付けるリージョナルREST API | 作成。増設でも共有。削除対象 |
 | `ResponseApiDeploymenta80c2a1645ac` | `AWS::ApiGateway::Deployment` | REST API定義のデプロイメント | 作成。増設でも共有。削除対象 |
-| `ResponseApiStage` | `AWS::ApiGateway::Stage` | REST API公開ステージ | 作成。増設でも共有。削除対象 |
+| `ResponseApiStage` | `AWS::ApiGateway::Stage` | REST API公開ステージ | 作成。増設で設定・参照を更新。削除対象 |
 | `ResponseAuthorizerPermission` | `AWS::Lambda::Permission` | 指定APIからのLambda起動 | 作成。増設でも共有。削除対象 |
 | `ResponseBridge` | `AWS::Lambda::Function` | JSONとSSEを返すREST API用Lambda | 作成。増設でも共有。削除対象 |
 | `ResponseBridgeLog` | `AWS::Logs::LogGroup` | 180日の運用ログ | 作成。増設でも共有。削除対象 |
@@ -76,7 +66,7 @@ CloudFormationの `KeyLedger` は生成されず、`KeyLedgerName` 出力は参�
 
 ## 応答方式で使うリソース
 
-`ApiUrl` は従来のHTTP API、`ResponseApiUrl` は3方式を受け付けるREST APIの接続先です。REST APIの定義を更新するとハッシュ付きのDeploymentを作り直し、同じステージを切り替えます。ジョブ台帳の名前は `JobTableName` で確認できます。
+`ResponseApiUrl` が部署REST APIの接続先です。REST APIの定義を更新するとハッシュ付きのDeploymentを作り直し、同じステージを切り替えます。ジョブ台帳の名前は `JobTableName` で確認できます。
 
 `Jobs` は保存時暗号化とPITRが有効です。APIでの照会期限は受付から24時間で、期限経過後もTTLの実行やPITRの復旧期間に応じてデータが残り得ます。DynamoDB Streamsにはキーだけを載せます。ワーカーのストリーム読み取り権限をこの台帳のストリームARNに限定し、`ListStreams` はAWSのIAM仕様に従ってリソースに `*` を指定します。スタック削除・台帳置換時にはジョブの照会ができなくなります。
 
@@ -94,7 +84,7 @@ S3マウントと既存KBは、各部署Runtimeのファイルシステム設定
 
 | 初期3部署・追加MCPなし | コスト制御なし | コスト制御あり |
 | --- | ---: | ---: |
-| システムキー台帳をスタックで作成 | 61 | 62 |
-| 既存のシステムキー台帳を参照 | 60 | 61 |
+| システムキー台帳をスタックで作成 | 51 | 52 |
+| 既存のシステムキー台帳を参照 | 50 | 51 |
 
 `BudgetLedger` は全体と部署Runtime別の上限設定、月次推論費用、利用イベントを保存します。各Runtimeは自部署と全体の設定を読み、累計を加算できます。設定行の書き込みは運用担当が行います。イベントは180日で期限切れとなり、月次累計は台帳が存続する間保持します。スタックの削除・台帳の置換時には旧テーブルを削除します。 [費用上限の運用](operations.md#推論費用の月次上限)
