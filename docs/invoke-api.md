@@ -1,6 +1,6 @@
 # 部署Runtimeの呼び出しAPI
 
-PleasanterのサーバスクリプトやPythonから、CloudFormation出力 `ApiUrl` に対してHTTPSで同期呼び出しを行います。キーの発行・失効は[キー運用手順](key-operations.md)を参照してください。
+CloudFormation出力 `ResponseApiUrl` は同期JSON、SSE、非同期の3方式を同じパスで受け付けます。従来の `ApiUrl` は同期JSON、非同期の受付・照会に使えます。両方のURLで同じシステムキーと部署スコープが適用されます。 [キー運用手順](key-operations.md)
 
 ## リクエスト
 
@@ -12,6 +12,9 @@ PleasanterのサーバスクリプトやPythonから、CloudFormation出力 `Api
 | `X-Department-Key` | キー管理者から受け取った `kid.secret`。ヘッダーに1回だけ指定 |
 | `prompt` | 必須。空白だけの値を除く文字列 |
 | `conversationId` | 任意。継続時に前回の成功応答から取得した小文字16進32文字を指定。新規時は省略 |
+| `provider` | 任意。`bedrock`（省略時）、`anthropic`、`gemini`、`openai`。部署で有効にしたプロバイダを指定 |
+| `responseMode` | 任意。`sync`（省略時）、`stream`（SSE）、`async`（ジョブ受付） |
+| `Idempotency-Key` | `async` の任意ヘッダー。英数字、`_`、`-` の1〜128文字。再送で同じジョブIDを受け取る場合に、最初から指定 |
 
 JSONオブジェクトの本文全体はUTF-8で32 KiB以下です。上記以外のフィールドと、重複するJSONキーは拒否されます。
 
@@ -19,7 +22,13 @@ JSONオブジェクトの本文全体はUTF-8で32 KiB以下です。上記以�
 {"prompt":"手続きの概要を教えてください。"}
 ```
 
-## 応答
+Anthropicを使い、非同期で受け付ける例です。モデルIDと推論用キーは運用側で設定します。
+
+```json
+{"prompt":"依頼に対する返信案を作成してください。","provider":"anthropic","responseMode":"async"}
+```
+
+## 同期JSON
 
 成功時は `200`。`conversationId` は次の呼び出しに使い、`requestId` は調査用に記録します。
 
@@ -30,6 +39,33 @@ JSONオブジェクトの本文全体はUTF-8で32 KiB以下です。上記以�
   "requestId": "example-request"
 }
 ```
+
+旧試験用の `chat` と `task` は `400 INVALID_REQUEST` になります。3方式は同じ部署Runtimeとエージェントを使います。
+
+## SSE
+
+`ResponseApiUrl` の同じPOSTに `"responseMode":"stream"` を指定します。認可と入力検証を通過すると、`200 text/event-stream` が始まります。 `ApiUrl` に指定した場合は `400 STREAM_REQUIRES_REST_API` を返します。 [API Gatewayのレスポンスストリーミング](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html)
+
+```text
+event: started
+data: {"requestId":"example-request"}
+
+event: result
+data: {"result":{"answer":"手続きの概要です。"},"conversationId":"0123456789abcdef0123456789abcdef","requestId":"example-request"}
+
+```
+
+`started` は推論の完了前に送ります。`result` は回答全体と会話IDを一度送ります。実行中に失敗した場合は、`invocation_error` のJSONに `error`、`statusCode`、`requestId` を入れます。認可や入力のエラーはストリーム開始前にJSONで返します。終端イベントを受け取る前に切断された場合は結果不明として扱います。クライアントはPOSTのレスポンスを逐次読み込み、空行で区切って各イベントを処理します。
+
+## 非同期ジョブ
+
+受付時はDynamoDBへの保存後に `202` と `{"jobId":"…","requestId":"…"}` を返します。POSTと同じシステムキーで `GET /v1/departments/{departmentId}/jobs/{jobId}` を呼び出します。照会のHTTPステータスは `200` で、本文の `state` が `queued`、`running`、`succeeded`、`failed` のいずれかになります。終了時の `statusCode` は実行結果のステータスです。`succeeded` には `result` と `conversationId`、`failed` には `error` を返します。実行開始後の調査には `invocationId` を使います。照会には現在有効な同じシステムのキーと部署スコープが必要です。別の名前空間にあるジョブIDと期限切れのジョブIDは `404 JOB_NOT_FOUND` になります。
+
+受付から60秒以内に実行を開始できない場合、照会は `JOB_START_DEADLINE` を返します。開始後は従来と同じ最大23秒のRuntime処理予算です。起動・結果保存の確定に失敗すると `JOB_OUTCOME_UNKNOWN` が返る場合があります。ジョブは最初の受付から24時間照会できます。TTLによる物理削除には遅延があり得ます。 [DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)
+
+同じシステム・部署で同じ `Idempotency-Key` と同じ内容を送ると、受付済みジョブのIDを返します。キーが同じで本文の意味が異なる場合は `409 IDEMPOTENCY_CONFLICT`、残存行が期限切れの場合は `409 IDEMPOTENCY_KEY_EXPIRED` です。期限後の再利用は新規ジョブになる可能性があります。受付応答が通信断で失われた場合は、有効期間内に同じキーと本文で再送してください。キーを省略したリクエストを再送すると新しいジョブになります。
+
+## エラーと再送
 
 呼び出しLambdaが返すエラーには `error` と `requestId` が入り、`x-request-id` ヘッダーも返ります。Gatewayが直接返すエラーは応答形式が異なることがあるので、クライアントはHTTPステータスも確認してください。
 
@@ -42,7 +78,8 @@ JSONオブジェクトの本文全体はUTF-8で32 KiB以下です。上記以�
 | `400` | `INVALID_REQUEST` | 本文のJSON、文字コード、サイズ、項目を修正 |
 | `401` | Gatewayの認証前の拒否 | キーヘッダーが欠落していないか確認 |
 | `403` | Gatewayの認証拒否、または `FORBIDDEN` | キーと期限・失効、許可部署とデプロイ済み部署IDを確認 |
-| `404` | `CONVERSATION_NOT_FOUND` | 同じシステムと部署の会話IDか確認。有効な履歴がなければ新規開始 |
+| `403` | `PROVIDER_NOT_ENABLED` | 対象部署で有効なプロバイダを指定するか、`provider` を省略してBedrockを使う |
+| `404` | `CONVERSATION_NOT_FOUND` | 同じシステム・部署・プロバイダの会話IDか確認。有効な履歴がなければ新規開始 |
 | `409` | `CONVERSATION_BUSY`、`CONVERSATION_CONFLICT` | 同じ会話への並行送信を止め、先行処理の結果を確認 |
 | `429` | `MODEL_BUDGET_EXCEEDED` | 部署Runtime別または全体の月次推論費用上限。自動再送を止め、運用担当に確認 |
 | `502` | `RUNTIME_INVOCATION_FAILED`、`OUTCOME_UNKNOWN`、`UPSTREAM_FAILURE`、Runtime側の `INVALID_REQUEST` | `requestId` で起動、推論、履歴保存の結果を確認 |
@@ -51,19 +88,25 @@ JSONオブジェクトの本文全体はUTF-8で32 KiB以下です。上記以�
 
 費用上限を有効にした環境で、モデルが使用量を返さなかった場合は `502 MODEL_USAGE_UNAVAILABLE` を返します。モデル呼び出しは発生しているため、再試行前に運用担当が `requestId` で状況を確認します。
 
-タイムアウトや通信切断でも、サーバー側では処理や保存が完了している場合があります。自動再送は無効にし、API Gatewayのアクセスログ、呼び出しLambda、Runtimeの順に処理を照合してから、再送の要否を判断します。同じ本文や `conversationId` の再送で重複を防げる保証はありません。Gatewayからエラーが返る前に切断された場合は、送信時刻と部署も記録してください。
+同期・SSEでタイムアウトや通信切断が発生しても、サーバー側では処理や保存が完了している場合があります。自動再送を無効にし、HTTP APIのアクセスログ、Lambda、Runtimeで処理を照合します。Gatewayからエラーが返る前に切断された場合は、送信時刻と部署も記録してください。
 
-会話は `systemId` と部署で分離されます。成功したターンは7日保持され、継続時には有効な直近最大6ターンを参照します。新規会話の `conversationId` は `200` を受け取った時点で保存します。HTTP APIの応答待ちの上限は30秒です。
+会話は `systemId`・部署・プロバイダで分離されます。プロバイダを変えるときは `conversationId` を省略して新規会話を開始します。同じプロバイダ内では `responseMode` を変えて会話を続けられます。成功したターンは7日保持され、継続時には有効な直近最大6ターンを参照します。新しい会話IDは、各方式の最終成功結果から保存します。
 
 ## Pleasanterのサーバスクリプト例
 
 `apiUrl` と `departmentKey` は運用環境の保護された設定から渡します。キーやプロンプト、応答本文をログへ出力しないでください。
 
 ```javascript
-function invokeDepartment(apiUrl, departmentId, departmentKey, prompt, conversationId) {
+function invokeDepartment(apiUrl, departmentId, departmentKey, prompt, conversationId, provider, responseMode) {
     var body = { prompt: prompt };
     if (conversationId !== undefined) {
         body.conversationId = conversationId;
+    }
+    if (provider !== undefined) {
+        body.provider = provider;
+    }
+    if (responseMode !== undefined) {
+        body.responseMode = responseMode;
     }
     httpClient.RequestUri = apiUrl.replace(/\/+$/, '') +
         '/v1/departments/' + encodeURIComponent(departmentId) + '/invoke';
@@ -97,10 +140,14 @@ from urllib.parse import quote
 import requests
 
 
-def invoke_department(api_url, department_id, department_key, prompt, conversation_id=None):
+def invoke_department(api_url, department_id, department_key, prompt, conversation_id=None, *, provider=None, response_mode=None):
     payload = {"prompt": prompt}
     if conversation_id is not None:
         payload["conversationId"] = conversation_id
+    if provider is not None:
+        payload["provider"] = provider
+    if response_mode is not None:
+        payload["responseMode"] = response_mode
     url = f"{api_url.rstrip('/')}/v1/departments/{quote(department_id, safe='')}/invoke"
     response = requests.post(
         url,

@@ -11,7 +11,7 @@ from botocore.exceptions import ClientError, ReadTimeoutError
 from botocore.response import StreamingBody
 
 from app import handlers
-from app.contracts import ROUTE
+from app.contracts import JOB_ROUTE, ROUTE
 from app.proof import encode
 
 ENV = {"RUNTIMES": '{"sales":"arn:sales","systems":"arn:systems"}',
@@ -31,6 +31,14 @@ def runtime_response(data):
     raw = json.dumps(data).encode()
     return {"statusCode": 200, "contentType": "application/json; charset=utf-8",
             "response": StreamingBody(io.BytesIO(raw), len(raw))}
+
+
+def rest_event(body):
+    req = event(body)
+    method, resource = req.pop("routeKey").split()
+    req["httpMethod"], req["resource"] = method, resource
+    req["requestContext"]["authorizer"] = req["requestContext"]["authorizer"]["lambda"]
+    return req
 
 
 class ApiTests(unittest.TestCase):
@@ -100,6 +108,60 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(set(sessions)), 3)
         self.assertEqual(["arn:sales"] * 3 + ["arn:systems"], [c["agentRuntimeArn"] for c in calls])
         self.assertNotIn("source-a", json.dumps(json.loads(calls[0]["payload"])))
+
+    def test_provider_and_response_mode_are_independent(self):
+        sdk = Mock()
+        sdk.invoke_agent_runtime.side_effect = lambda **_: runtime_response(
+            {"ok": True, "result": {"answer": "complete"}})
+        conv = {"prompt": "hello", "conversationId": "a" * 32}
+        with patch.object(handlers.boto3, "client", return_value=sdk), patch.object(handlers.time, "time", return_value=10):
+            implicit = handlers.invoke(event(conv), self.context)
+            explicit = handlers.invoke(event({**conv, "provider": "bedrock", "responseMode": "sync"}), self.context)
+            stream = rest_event({**conv, "responseMode": "stream"})
+            self.assertEqual(handlers.invoke({**stream, "streamPreflight": True}, self.context)["statusCode"], 204)
+            streamed = handlers.invoke({**stream, "streamDeadline": 33}, self.context)
+            for provider in ("anthropic", "gemini", "openai"):
+                handlers.invoke(event({**conv, "provider": provider}), self.context)
+            self.assertEqual(handlers.invoke(event({**conv, "provider": "other"}), self.context)["statusCode"], 400)
+            for invalid in (None, "chat", "task", "", [], {}):
+                self.assertEqual(handlers.invoke(event({**conv, "responseMode": invalid}), self.context)["statusCode"], 400)
+            legacy_stream = handlers.invoke(event({**conv, "responseMode": "stream"}), self.context)
+            self.assertEqual(json.loads(legacy_stream["body"])["error"], "STREAM_REQUIRES_REST_API")
+        self.assertEqual(implicit, explicit)
+        self.assertEqual(implicit, streamed)
+        self.assertEqual(json.loads(implicit["body"])["result"], {"answer": "complete"})
+        calls = [call.kwargs for call in sdk.invoke_agent_runtime.call_args_list]
+        self.assertEqual(len(calls), 6)
+        self.assertEqual(calls[0], calls[1])
+        self.assertEqual(calls[0], calls[2])
+        self.assertEqual({call["agentRuntimeArn"] for call in calls}, {"arn:sales"})
+        self.assertEqual(len({call["runtimeSessionId"] for call in calls}), 4)
+        self.assertEqual([json.loads(call["payload"]).get("provider") for call in calls],
+                         [None, None, None, "anthropic", "gemini", "openai"])
+        self.assertTrue(all("responseMode" not in json.loads(call["payload"]) for call in calls))
+
+    def test_rest_authorizer_policy_uses_same_key_validation_on_job_route(self):
+        kid, secret = encode(bytes(16)), encode(bytes(32))
+        ddb = Mock()
+        row = handlers.attributes({"systemId": "source-a", "departments": {"sales"}, "revoked": False,
+                                   "expiresAt": int(time.time()) + 60, "digest": hashlib.sha256(bytes(32)).hexdigest()})
+        ddb.get_item.side_effect = [{"Item": row}, {"Item": {**row, "revoked": {"BOOL": True}}}]
+        method, resource = JOB_ROUTE.split()
+        req = {"httpMethod": method, "resource": resource, "methodArn": "arn:method",
+               "headers": {"X-Department-Key": f"{kid}.{secret}"}}
+        with patch.object(handlers.boto3, "client", return_value=ddb):
+            allowed, denied = [handlers.authorize(req, None) for _ in range(2)]
+        self.assertEqual(allowed["context"]["systemId"], "source-a")
+        self.assertEqual(allowed["policyDocument"]["Statement"][0]["Resource"], req["methodArn"])
+        self.assertEqual(denied["policyDocument"]["Statement"][0]["Effect"], "Deny")
+        self.assertNotIn(secret, json.dumps(allowed))
+
+    def test_unconfigured_provider_maps_to_forbidden(self):
+        sdk = Mock()
+        sdk.invoke_agent_runtime.return_value = runtime_response({"ok": False, "error": "PROVIDER_NOT_ENABLED"})
+        with patch.object(handlers.boto3, "client", return_value=sdk):
+            reply = handlers.invoke(event({"prompt": "hi", "provider": "openai"}), self.context)
+        self.assertEqual(reply["statusCode"], 403)
 
     def test_runtime_conflict_does_not_restart(self):
         sdk = Mock()

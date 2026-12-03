@@ -1,0 +1,16 @@
+{
+  "providers": {
+    "anthropic": {
+      "modelId": "claude-haiku-5-5",
+      "secretResourceName": "example/sales/anthropic-AbCd12"
+    },
+    "gemini": {
+      "modelId": "gemini-2.5-flash",
+      "secretResourceName": "example/sales/gemini-AbCd12"
+    },
+    "openai": {
+      "modelId": "gpt-4o-mini",
+      "secretResourceName": "example/sales/openai-AbCd12"
+    }
+  }
+}
