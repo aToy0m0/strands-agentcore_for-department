@@ -17,10 +17,18 @@ ROOT = Path(__file__).resolve().parent
 REGIONS = {"us-east-1", "us-east-2", "us-west-2", "eu-north-1", "ap-southeast-2"}
 MODEL = "amazon.nova-lite-v1:0"
 HAIKU = "anthropic.claude-haiku-5-5"
-HAIKU_PROFILES = {
-    "us." + HAIKU: (("us-east-1", "us-east-2", "us-west-2"), ("us-east-1", "us-east-2", "us-west-2")),
-    "eu." + HAIKU: (("eu-north-1",), ("eu-central-1", "eu-north-1", "eu-south-1", "eu-south-2", "eu-west-1", "eu-west-3")),
-    "au." + HAIKU: (("ap-southeast-2",), ("ap-southeast-2", "ap-southeast-4")),
+SONNET = "anthropic.claude-sonnet-5-5"
+OPUS = "anthropic.claude-opus-5-5"
+# The AWS model cards list the same destinations for these models from the supported sources.
+US_DESTINATIONS = ("us-east-1", "us-east-2", "us-west-2")
+BEDROCK_PROFILES = {
+    f"{geo}.{model}": (model, routes)
+    for model in (HAIKU, SONNET, OPUS)
+    for geo, routes in {
+        "us": dict.fromkeys(US_DESTINATIONS, US_DESTINATIONS),
+        "eu": {"eu-north-1": ("eu-central-1", "eu-north-1", "eu-south-1", "eu-south-2", "eu-west-1", "eu-west-3")},
+        "au": {"ap-southeast-2": ("ap-southeast-2", "ap-southeast-4")},
+    }.items()
 }
 NAME = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
 BUCKET = r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]"
@@ -126,7 +134,7 @@ def validate(cfg):
     check(matches(cfg["project"], NAME) and len(cfg["project"]) <= 24, "invalid project")
     region, model = cfg["region"], cfg["model"]
     check(isinstance(region, str) and region in REGIONS and isinstance(model, str)
-          and (model == MODEL or (model in HAIKU_PROFILES and region in HAIKU_PROFILES[model][0])),
+          and (model == MODEL or (model in BEDROCK_PROFILES and region in BEDROCK_PROFILES[model][1])),
           "unsupported combination of V2 region and Bedrock model")
     check(type(cfg.get("acceptingRequests", True)) is bool, "acceptingRequests must be boolean")
     if "existingKeyLedgerName" in cfg:
@@ -231,11 +239,12 @@ def statement(action, resource, conditions=None, effect="Allow"):
     return doc
 
 
-def bedrock_model_access(model):
+def bedrock_model_access(model, source_region):
     if model == MODEL:
         return [statement("bedrock:InvokeModel", arn("bedrock:${AWS::Region}::foundation-model/" + model))]
     profile = arn("bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/" + model)
-    targets = [arn(f"bedrock:{region}::foundation-model/{HAIKU}") for region in HAIKU_PROFILES[model][1]]
+    foundation_model, routes = BEDROCK_PROFILES[model]
+    targets = [arn(f"bedrock:{region}::foundation-model/{foundation_model}") for region in routes[source_region]]
     return [statement("bedrock:InvokeModel", profile),
             statement("bedrock:InvokeModel", targets, {"StringEquals": {"bedrock:InferenceProfileArn": profile}})]
 
@@ -329,10 +338,10 @@ def stack(cfg):
             "Principal": "apigateway.amazonaws.com", "SourceArn": source,
         })
 
-    def route(name, api, key, authorization, **extra):
+    def route(name, api, key, authorization):
         add(name, "AWS::ApiGatewayV2::Route", "認証付きHTTPルート", {
             "ApiId": ref(api), "RouteKey": key, "AuthorizationType": authorization,
-            "Target": sub("integrations/${Integration}", Integration=ref(api + "Integration")), **extra,
+            "Target": sub("integrations/${Integration}", Integration=ref(api + "Integration")),
         })
 
     def schema(*pairs):
@@ -371,24 +380,6 @@ def stack(cfg):
 
     function("Authorizer", "app.handlers.authorize", "強整合のシステムキー認証",
              [statement("dynamodb:GetItem", ledger_arn, leading("KEY#*"))], {"KEY_TABLE": ledger_name})
-    http_api("HttpApi", "$default", "業務システム用HTTP API")
-    integration("HttpApi", "Invoke")
-    add("HttpAuthorizer", "AWS::ApiGatewayV2::Authorizer", "キャッシュなしのREQUEST authorizer", {
-        "ApiId": ref("HttpApi"), "Name": "department-key", "AuthorizerType": "REQUEST",
-        "AuthorizerUri": sub("arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/"
-                             "functions/${AuthorizerArn}/invocations", AuthorizerArn=att("Authorizer")),
-        "AuthorizerPayloadFormatVersion": "2.0", "EnableSimpleResponses": True,
-        "AuthorizerResultTtlInSeconds": 0, "IdentitySource": ["$request.header.X-Department-Key"],
-    })
-    permit_api("InvokeAuthorizer", "Authorizer", sub(
-        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/authorizers/${AuthorizerId}",
-        Api=ref("HttpApi"), AuthorizerId=ref("HttpAuthorizer")))
-    route("InvokeRoute", "HttpApi", ROUTE, "CUSTOM", AuthorizerId=ref("HttpAuthorizer"))
-    route("JobRoute", "HttpApi", JOB_ROUTE, "CUSTOM", AuthorizerId=ref("HttpAuthorizer"))
-    method, path = ROUTE.split()
-    permit_api("InvokeHttpPermission", "Invoke",
-               execute_api("HttpApi", f"$default/{method}" + re.sub(r"\{[^}]+\}", "*", path)))
-    permit_api("JobHttpPermission", "Invoke", execute_api("HttpApi", "$default/GET/v1/departments/*/jobs/*"))
 
     account_region = "${AWS::Region}:${AWS::AccountId}:"
     gateway_name = project + "-tools"
@@ -462,7 +453,7 @@ def stack(cfg):
             {"Effect": "Deny", "NotAction": "s3:GetObjectVersion", "Resource": code_object},
             *(statement("bedrock:Retrieve", arn("bedrock:" + account_region + "knowledge-base/" + kb))
               for kb in knowledge_bases),
-            *bedrock_model_access(cfg["model"]),
+            *bedrock_model_access(cfg["model"], cfg["region"]),
         ]
         document_keys = dict.fromkeys(mount["documentKeyId"] for mount in mounts if "documentKeyId" in mount)
         for key in document_keys:
@@ -716,11 +707,7 @@ def stack(cfg):
         "PolicyName": "Targets", "Roles": [ref("GatewayRole")], "PolicyDocument": policy(downstream),
     })
 
-    resources["HttpApiStage"]["DependsOn"] = ["InitialTarget", "InvokeRoute", "JobRoute", "InvokeAuthorizer",
-                                               "InvokeHttpPermission", "JobHttpPermission", "JobEventSource", *ready]
-
-    outputs = {"ApiUrl": {"Value": att("HttpApi", "ApiEndpoint")},
-               "ResponseApiUrl": {"Value": sub("https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/api",
+    outputs = {"ResponseApiUrl": {"Value": sub("https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/api",
                                                Api=ref(rest))},
                "JobTableName": {"Value": ref("Jobs")},
                "GatewayRoleArn": {"Value": att("GatewayRole")},
@@ -759,7 +746,7 @@ def inventory(template):
             behavior = "作成。部署ごとに追加"
         elif name.startswith("Mcp"):
             behavior = "作成。MCPターゲットごとに追加"
-        elif name in {"Invoke", "InvokeRole", "Tool", "ToolRole", "GatewayTargetsPolicy", "HttpApiStage"}:
+        elif name in {"Invoke", "InvokeRole", "Tool", "ToolRole", "GatewayTargetsPolicy", "ResponseApiStage"}:
             behavior = "作成。増設で設定・参照を更新"
         else:
             behavior = "作成。増設でも共有"

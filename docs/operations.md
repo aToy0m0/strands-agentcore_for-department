@@ -10,7 +10,7 @@
 
 ```powershell
 # $departmentKey は呼び出し元の保護された設定から取得済みとする。
-$apiUrl = ($deployed.Outputs | Where-Object OutputKey -eq 'ApiUrl').OutputValue
+$apiUrl = ($deployed.Outputs | Where-Object OutputKey -eq 'ResponseApiUrl').OutputValue
 $uri = "$apiUrl/v1/departments/sales/invoke"
 $headers = @{ 'X-Department-Key' = $departmentKey }
 $first = Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 'application/json; charset=utf-8' `
@@ -122,7 +122,7 @@ AWSの受入テストでは受付開始後、営業部と別部署を呼び出�
 
 ## 検証環境の削除
 
-1. ReadOnly でデプロイ後の確認を完了し、今回作成したスタックの完全な ARN、アカウント、リージョン、CloudFormation のリソース一覧、`KeyLedgerName` 出力を記録します。費用上限を有効にした場合は `BudgetLedgerName` も記録します。利用元を停止し、会話・未照会ジョブ結果・ログの消失と終了保護の状態を所有者と確認します。削除前にテンプレートを取得します。スタックで作成した台帳は `KeyLedger` の `DeletionPolicy: Retain` を、既存台帳を参照する場合は `KeyLedger` が管理対象に含まれないことを確認します。
+1. ReadOnly でデプロイ後の確認を完了し、今回作成したスタックの完全な ARN、アカウント、リージョン、CloudFormation のリソース一覧、`ResponseApiUrl`・`JobTableName`・`KeyLedgerName` 出力を記録します。費用上限を有効にした場合は `BudgetLedgerName` も記録します。利用元を停止し、部署 REST APIの失効、会話・未照会ジョブ結果・ログの消失と終了保護の状態を所有者と確認します。削除前にテンプレートを取得します。スタックで作成した台帳は `KeyLedger` の `DeletionPolicy: Retain` を、既存台帳を参照する場合は `KeyLedger` が管理対象に含まれないことを確認します。
 2. 削除の承認後、対象スタック ARN を照合し、ReadOnly で完了を待ちます。CDK が配置したスタックは、配置時のクラウドアセンブリと同じスタック名を `cdk destroy <stack-name> --app <assembly-directory> --profile <cdk-profile>` に渡します。CDK は名前で対象を選ぶため、実行直前にその名前の現在の ARN が記録と一致することを確認します。以下の例は配置時の `$cdkProfile` と `$assembly` を使います。
 
    ```powershell
@@ -148,7 +148,7 @@ AWSの受入テストでは受付開始後、営業部と別部署を呼び出�
        '--query','Table.[TableName,TableArn,TableId,TableStatus]')
    ```
 
-3. ReadOnly でスタックが `DELETE_COMPLETE`、キー台帳が `ACTIVE` であること、他の管理対象が削除済みであることを確認します。スタックで作成した `KeyLedger` は `DELETE_SKIPPED`、既存参照の台帳はスタックリソース一覧に現れません。削除前に控えた ID で Runtime と Gateway を照会し、会話テーブルと有効化時の予算台帳は `describe-table` が `ResourceNotFoundException` を返すことを確認します。Runtime の既定ログはカスタムリソースがスタックの所有タグを照合して削除します。CloudWatch Logs の `describe-log-groups --log-group-name-prefix` で記録したグループが消えたことを確認します。KMS 鍵はサービスの待機期間中は `PendingDeletion` です。失敗時はスタックイベントを取得し、残存理由を確認します。
+3. ReadOnly でスタックが `DELETE_COMPLETE`、キー台帳が `ACTIVE` であること、他の管理対象が削除済みであることを確認します。スタックで作成した `KeyLedger` は `DELETE_SKIPPED`、既存参照の台帳はスタックリソース一覧に現れません。削除前に控えた ID で Runtime、Gateway、部署 REST APIを照会します。会話テーブル・ジョブ台帳・有効化時の予算台帳は `describe-table` が `ResourceNotFoundException` を返すことを確認します。Runtime の既定ログはカスタムリソースがスタックの所有タグを照合して削除します。CloudWatch Logs の `describe-log-groups --log-group-name-prefix` で記録したグループが消えたことを確認します。KMS 鍵はサービスの待機期間中は `PendingDeletion` です。失敗時はスタックイベントを取得し、残存理由を確認します。
 4. 保持した台帳はスタックから独立します。キー台帳の所有者が再利用・監査・保管義務とデータ廃棄可否を判断し、別途手動で DynamoDB の対象テーブルを削除します。削除後に ReadOnly で `describe-table` が `ResourceNotFoundException` になることを確認します。
 5. 既存の資料 S3、KB とインデックス、資料暗号化キーは各所有者が管理を続けます。配布 S3 の各 ZIP オブジェクトバージョンとテンプレートもスタック外に残ります。配布物の所有者が他環境からの参照と保管要件を確認し、必要に応じて個別に整理します。
 
@@ -170,7 +170,7 @@ AWSの受入テストでは受付開始後、営業部と別部署を呼び出�
 3 部署スタックでの API 疎通とマウント読み取り、部署間分離、稼働中のスタック更新は今後の確認項目です。対象環境で ReadOnly の確認を完了し、承認後に合成データを使って確認します。AWS CLI の出力に `platformVersion` やマウント設定がない場合は、これらのフィールドを扱える CLI または SDK で `GetAgentRuntime` を照会してください。[GetAgentRuntime](https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_GetAgentRuntime.html)
 
 - Runtime の `get-agent-runtime` で `codeConfiguration` の `PYTHON_3_14`、専用キー、VersionId を照合する。Runtime V2 の初回起動、S3 マウント、許可範囲の一覧・読み取り、別部署と書き込み先への拒否を確認する。承認済みの共用検証では両方のロールに共有データが許可されるため、別部署データの拒否は参照を分けた構成で確認する。
-- 挨拶で資料やGatewayを呼ばないこと、資料が必要な質問で想定した許可済みソースだけを使うこと、許可 KB の `Retrieve`、他部署 KB と `RetrieveAndGenerate` の拒否、同一リージョンの非ストリーム推論、HTTP API の統合タイムアウト内の応答。
+- 挨拶で資料やGatewayを呼ばないこと、資料が必要な質問で想定した許可済みソースだけを使うこと、許可 KB の `Retrieve`、他部署 KB と `RetrieveAndGenerate` の拒否、設定したBedrockモデルの非ストリーム推論、REST API の統合タイムアウト内の応答。
 - 呼び出し Lambda の正常起動と、許可されていない主体からの直接起動拒否。Runtime ARN、会話パーティション、セッション ID の IAM 制約。
 - Gateway のツール完全修飾名、Lambda client context の証明ヘッダー、正しい MAC、不正な MAC、nonce 再使用の結果。追加 MCP ターゲットでは IAM 認可、ツール一覧同期と、業務呼び出し時の証明伝播。
 - セッション終了後の会話復元、別部署・別システムの会話 ID 拒否、TTL 境界、並行要求、タイムアウトと履歴保存結果の相関。

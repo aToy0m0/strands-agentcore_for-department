@@ -27,16 +27,17 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(counts["AWS::BedrockAgentCore::Runtime"], 3)
         self.assertEqual(counts["AWS::BedrockAgentCore::Gateway"], 1)
         self.assertEqual(counts["AWS::BedrockAgentCore::GatewayTarget"], 1)
-        self.assertEqual(counts["AWS::ApiGatewayV2::Route"], 2)
-        self.assertEqual(counts["AWS::Logs::LogGroup"], 7)
+        self.assertEqual(counts["AWS::ApiGateway::RestApi"], 1)
+        self.assertFalse(any(name.startswith("AWS::ApiGatewayV2::") for name in counts))
+        self.assertEqual(counts["AWS::Logs::LogGroup"], 6)
         self.assertEqual(counts["Custom::RuntimeLogRetention"], 4)
         for name in ("AWS::Scheduler::Schedule", "AWS::SQS::Queue", "AWS::CloudWatch::Alarm",
                      "AWS::BedrockAgentCore::Memory", "AWS::S3::Bucket"):
             self.assertNotIn(name, counts)
         self.assertTrue(all(r["Properties"]["RetentionInDays"] == 180 for r in self.base.values()
                             if r["Type"] == "AWS::Logs::LogGroup"))
-        self.assertEqual(self.base["HttpAuthorizer"]["Properties"]["AuthorizerResultTtlInSeconds"], 0)
-        self.assertEqual(self.base["HttpApiIntegration"]["Properties"]["TimeoutInMillis"], 30000)
+        self.assertEqual(set(generate.stack(self.config)["Outputs"]),
+                         {"ResponseApiUrl", "JobTableName", "GatewayRoleArn", "KeyLedgerName"})
         self.assertEqual(self.base["Invoke"]["Properties"]["Timeout"], 28)
         self.assertEqual(self.base["Conversations"]["Properties"]["TimeToLiveSpecification"],
                          {"AttributeName": "expiresAt", "Enabled": True})
@@ -49,7 +50,11 @@ class TemplateTests(unittest.TestCase):
         post = body["paths"]["/v1/departments/{departmentId}/invoke"]["post"]
         get = body["paths"]["/v1/departments/{departmentId}/jobs/{jobId}"]["get"]
         self.assertEqual(post["security"], get["security"])
+        scheme = body["components"]["securitySchemes"]["DepartmentKey"]["x-amazon-apigateway-authorizer"]
+        self.assertEqual(scheme["type"], "request")
+        self.assertEqual(scheme["authorizerResultTtlInSeconds"], 0)
         spec = post["x-amazon-apigateway-integration"]
+        self.assertEqual(spec["timeoutInMillis"], 30000)
         self.assertEqual(spec["responseTransferMode"], "STREAM")
         self.assertTrue(spec["uri"]["Fn::Sub"][0].endswith("/response-streaming-invocations"))
         self.assertEqual(self.base["Jobs"]["Properties"]["StreamSpecification"], {"StreamViewType": "KEYS_ONLY"})
@@ -62,23 +67,45 @@ class TemplateTests(unittest.TestCase):
         for name in ("ResponseBridge", "Authorizer"):
             self.assertNotIn("bedrock-agentcore:InvokeAgentRuntime", json.dumps(self.base[name + "Role"]))
 
-    def test_haiku_grants_the_profile_and_limits_foundation_models_to_that_profile(self):
-        for profile, (sources, destinations) in generate.HAIKU_PROFILES.items():
-            for region in sources:
-                with self.subTest(profile=profile, region=region):
-                    resources = generate.stack({**self.config, "model": profile, "region": region})["Resources"]
-                    runtime = resources["DepartmentSalesRuntime"]["Properties"]
-                    self.assertEqual(runtime["EnvironmentVariables"]["MODEL_ID"], profile)
-                    role = resources["DepartmentSalesRole"]["Properties"]["Policies"][0]["PolicyDocument"]
-                    invokes = [entry for entry in role["Statement"] if entry.get("Action") == "bedrock:InvokeModel"]
-                    self.assertEqual(len(invokes), 2)
-                    self.assertIn("/" + profile, invokes[0]["Resource"]["Fn::Sub"])
-                    self.assertEqual(invokes[1]["Condition"],
-                                     {"StringEquals": {"bedrock:InferenceProfileArn": invokes[0]["Resource"]}})
-                    self.assertEqual([arn["Fn::Sub"].split("bedrock:")[1].split(":")[0]
-                                      for arn in invokes[1]["Resource"]], list(destinations))
-        with self.assertRaisesRegex(ValueError, "unsupported combination"):
-            generate.stack({**self.config, "model": "eu." + generate.HAIKU, "region": "us-east-1"})
+    def test_claude_profiles_grant_only_the_source_specific_foundation_models(self):
+        us = ("us-east-1", "us-east-2", "us-west-2")
+        cases = (
+            ("us", us, us),
+            ("eu", ("eu-north-1",), ("eu-central-1", "eu-north-1", "eu-south-1", "eu-south-2",
+                                     "eu-west-1", "eu-west-3")),
+            ("au", ("ap-southeast-2",), ("ap-southeast-2", "ap-southeast-4")),
+        )
+        for variant in ("haiku", "sonnet", "opus"):
+            model = f"anthropic.claude-{variant}-5-5"
+            for geo, sources, destinations in cases:
+                profile = f"{geo}.{model}"
+                for region in generate.REGIONS - set(sources):
+                    with self.subTest(profile=profile, invalid_region=region):
+                        with self.assertRaisesRegex(ValueError, "unsupported combination"):
+                            generate.stack({**self.config, "model": profile, "region": region})
+                for region in sources:
+                    self.assert_claude_profile(profile, model, region, destinations)
+            for profile, region in ((model, "us-east-1"), ("global." + model, "us-east-1"),
+                                    ("jp." + model, "ap-northeast-1"), ("jp." + model, "ap-northeast-3")):
+                with self.subTest(profile=profile, invalid_region=region):
+                    with self.assertRaisesRegex(ValueError, "unsupported combination"):
+                        generate.stack({**self.config, "model": profile, "region": region})
+
+    def assert_claude_profile(self, profile, model, region, destinations):
+        with self.subTest(profile=profile, region=region):
+            resources = generate.stack({**self.config, "model": profile, "region": region})["Resources"]
+            runtime = resources["DepartmentSalesRuntime"]["Properties"]
+            self.assertEqual(runtime["EnvironmentVariables"]["MODEL_ID"], profile)
+            role = resources["DepartmentSalesRole"]["Properties"]["Policies"][0]["PolicyDocument"]
+            invokes = [entry for entry in role["Statement"] if entry.get("Action") == "bedrock:InvokeModel"]
+            profile_arn = generate.arn("bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/" + profile)
+            self.assertEqual(invokes, [
+                generate.statement("bedrock:InvokeModel", profile_arn),
+                generate.statement("bedrock:InvokeModel",
+                                   [generate.arn(f"bedrock:{target}::foundation-model/{model}")
+                                    for target in destinations],
+                                   {"StringEquals": {"bedrock:InferenceProfileArn": profile_arn}}),
+            ])
 
     def test_external_provider_settings_are_scoped_to_the_deployed_department(self):
         cfg = copy.deepcopy(self.config)
@@ -144,7 +171,8 @@ class TemplateTests(unittest.TestCase):
         more = generate.stack(added)["Resources"]
         self.assertEqual(len(set(more) - set(self.base)), 6)
         self.assertTrue(set(self.base) < set(more))
-        for name in ("HttpApi", "KeyLedger", "Conversations", "Gateway", "InitialTarget", "DepartmentSalesRuntime"):
+        for name in ("ResponseApi", "Authorizer", "Jobs", "KeyLedger", "Conversations", "Gateway", "InitialTarget",
+                     "DepartmentSalesRuntime"):
             self.assertEqual(more[name], self.base[name])
         added["mcpTargets"] = {"legal-info": {"departments": ["legal"]}}
         extended = generate.stack(added)["Resources"]

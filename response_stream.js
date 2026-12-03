@@ -3,7 +3,7 @@
 const { pipeline } = require("node:stream/promises");
 const { Readable } = require("node:stream");
 // This bridge streams the HTTP response. The Python invocation owns validation
-// and executes the same department Runtime used by HTTP API clients and jobs.
+// and executes the same department Runtime used by jobs.
 const { LambdaClient, InvokeCommand } = require("@aws-sdk/client-lambda");
 
 const lambda = new LambdaClient({ maxAttempts: 1 });

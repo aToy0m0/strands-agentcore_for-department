@@ -113,7 +113,7 @@ foreach ($dept in $cfg.departments.Values) {
 }
 ```
 
-認証主体、アカウント、リージョン、配布バケットの `Enabled`、KB の `ACTIVE` を確認します。S3 の `LocationConstraint` が `null` なら `us-east-1` です。Nova Liteはリージョンと利用資格が `AVAILABLE`、認可が `AUTHORIZED` であることを確認します。Haiku 5.5の推論プロファイルでは `status` が `ACTIVE` であることと候補リージョンを確認します。契約欄が返る場合も確認してください。ここでの確認は現在の主体による管理面の照会です。Runtime ロールでの実アクセスは疎通で確かめます。サンプルの S3・KB・ZIP 参照は架空です。既存の配布物を使う場合は実際の 両 ZIP の VersionIdも読み取り確認し、新規配布の場合は承認後に確定します。更新時は `describe-stacks` と `get-template` も取得し、現在のスタックとテンプレートを照合します。[モデル利用可否の CLI](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-foundation-model-availability.html)
+認証主体、アカウント、リージョン、配布バケットの `Enabled`、KB の `ACTIVE` を確認します。S3 の `LocationConstraint` が `null` なら `us-east-1` です。Nova Liteはリージョンと利用資格が `AVAILABLE`、認可が `AUTHORIZED` であることを確認します。Claude 5.5の推論プロファイルでは `status` が `ACTIVE` であることを確認し、`models[].modelArn` のモデルIDとリージョンを[モデル設定表](deployment-config.md#推論モデルとプロバイダを設定する)に照合します。契約欄が返る場合も確認してください。ここでの確認は現在の主体による管理面の照会です。Runtime ロールでの実アクセスは疎通で確かめます。サンプルの S3・KB・ZIP 参照は架空です。既存の配布物を使う場合は両 ZIP の実際の VersionIdを読み取り確認し、新規配布の場合は承認後に確定します。更新時は `describe-stacks` と `get-template` も取得し、現在のスタックとテンプレートを照合します。[モデル利用可否の CLI](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-foundation-model-availability.html)
 
 対象リージョンの CloudFormation Registry から Runtime 定義を取得して lint します。`cfn-lint` 1.57.2 の同梱 Runtime スキーマには `S3BucketMount` がありません。
 
@@ -199,6 +199,8 @@ if ($LASTEXITCODE -ne 0) { throw 'CDKデプロイに失敗しました。' }
 
 `$releasePrefix` の末尾は `/` とし、`$assembly` は Git 管理外の出力先にします。合成結果にも対象リージョンの Registry スキーマを指定して lint します。デプロイではテンプレートのオブジェクト版も記録します。[CDK CfnInclude](https://docs.aws.amazon.com/cdk/v2/guide/use-cfn-template.html) [CDK の合成と既存ブートストラップ](https://docs.aws.amazon.com/cdk/v2/guide/synthesizer-reference.html)
 
+旧部署HTTP APIが残るスタックでは、このバージョンをデプロイすると、旧APIと専用のステージ・ルート・統合・オーソライザー・Lambda起動権限・アクセスロググループが削除され、出力 `ApiUrl` とそのURLが使えなくなります。必要な旧アクセスログは更新前に退避します。既に `ResponseApiUrl` がある環境では、更新前に利用元をそのURLへ切り替えます。旧APIだけがある環境では、更新後に新しく出力された `ResponseApiUrl` を設定してから利用を再開します。変更セットでは既存の `ResponseApi`、`ResponseApiStage`、`Authorizer`、`Jobs`、キー台帳、会話テーブル、部署Runtimeの置換がないことを確認します。モデルを切り替える場合はRuntimeのモデル環境変数とIAMの更新も確認します。
+
 ## デプロイ後の ReadOnly 確認
 
 ```powershell
@@ -241,7 +243,7 @@ Invoke-DeploymentAws $readProfile @('bedrock-agentcore-control','list-gateway-ta
 
 スタックが `CREATE_COMPLETE` または `UPDATE_COMPLETE`、全 Runtime と `DEFAULT` エンドポイント、Gateway と各ターゲットが `READY` であることを確認します。TTL は `KeyLedger` の `deleteAfter`、`Conversations` と `Jobs` の `expiresAt` がそれぞれ `ENABLED` になるまで待ちます。ログ保持は Runtime の既定ログと CloudFormation の `AWS::Logs::LogGroup` が 180 日であることを確認します。読み取り確認の後、運用責任者の承認を得て次の API 疎通を行います。疎通では推論や DynamoDB の書き込みが発生します。[Runtime エンドポイントの確認](https://docs.aws.amazon.com/cli/latest/reference/bedrock-agentcore-control/get-agent-runtime-endpoint.html) · [DynamoDB TTL の属性と状態](https://docs.aws.amazon.com/cli/latest/reference/dynamodb/describe-time-to-live.html)
 
-`ResponseApiUrl` と `JobTableName` の出力、REST APIのPOST統合が `STREAM` とストリーミング用Lambda URIを使うこと、`JobEventSource` が有効であることを確認します。対象リージョンのLambdaレスポンスストリーミング対応も確認してください。更新時はHTTP APIの `ApiUrl`、既存Runtime・会話テーブルの論理IDが維持されることを差分で確認します。 [Lambdaレスポンスストリーミング](https://docs.aws.amazon.com/lambda/latest/dg/configuration-response-streaming.html)
+`ResponseApiUrl` と `JobTableName` の出力、REST APIのPOST統合が `STREAM` とストリーミング用Lambda URIを使うこと、`JobEventSource` が有効であることを確認します。既存REST APIの更新では `ResponseApiUrl` の一致を、旧部署HTTP APIがある環境ではスタックリソース一覧からの削除を確認します。対象リージョンのLambdaレスポンスストリーミング対応も確認してください。[Lambdaレスポンスストリーミング](https://docs.aws.amazon.com/lambda/latest/dg/configuration-response-streaming.html)
 
 ## AWS公式コマンドとリポジトリ独自の処理
 
