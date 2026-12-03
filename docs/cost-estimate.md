@@ -17,7 +17,7 @@ SSEを含むREST API経路では、REST APIのリクエストとストリーミ�
 
 ## 月 10,000 回の利用例
 
-既定の 3 部署と初期 Lambda ターゲット 1 個を使う例です。全 10,000 回が成功し、うち 8,000 回が既存会話の継続とします。比較用に、各リクエストで KB 検索と Gateway ツールを1回ずつ使い、会話ターンを1回保存するケースを仮定します。Nova Lite のトークン数はツール選択・回答生成を含む全Converseの合計です。
+既定の 3 部署と初期 Lambda ターゲット 1 個を使う例です。同期JSONの全 10,000 回が成功し、うち 8,000 回が既存会話の継続とします。比較用に、各リクエストで KB 検索と Gateway ツールを1回ずつ使い、会話ターンを1回保存するケースを仮定します。Nova Lite のトークン数はツール選択・回答生成を含む全Converseの合計です。
 
 | 項目 | 月間の見積式 | USD |
 | --- | --- | ---: |
@@ -26,19 +26,19 @@ SSEを含むREST API経路では、REST APIのリクエストとストリーミ�
 | Bedrock Nova Lite | 10,000 × (入力 2,000 × 0.06 USD + 出力 300 × 0.24 USD) ÷ 100 万トークン。入力に履歴と資料抜粋等を含む。[Bedrock 料金](https://aws.amazon.com/bedrock/pricing/) · [Nova Lite の AWS 公開単価例](https://aws.amazon.com/blogs/migration-and-modernization/migrate-your-ai-workloads-to-amazon-bedrock-with-aws-transform/) | 1.920 |
 | AgentCore Gateway | 30,000 課金対象操作と仮定 × 0.005 USD ÷ 1,000。Gatewayツールを選んだ回には MCP 初期化、初期化完了通知、ツール実行を送る。各操作の請求上の計上数は利用明細で確認。[AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/) | 0.150 |
 | KMS MAC | (10,000 GenerateMac + 10,000 VerifyMac) × 0.03 USD ÷ 10,000。資料と配布 ZIP の SSE-KMS 利用は別途。[KMS 料金](https://aws.amazon.com/kms/pricing/) | 0.060 |
-| API Gateway HTTP API | 10,000 × 1 USD ÷ 100 万。データ転送量は別途。[API Gateway 料金](https://aws.amazon.com/api-gateway/pricing/) | 0.010 |
-| Lambda | 30,000 件 × 0.20 USD ÷ 100 万 + 10,000 × (0.05 + 10 + 0.15) 秒 × 0.125 GB × 0.0000166667 USD／GB 秒。順に認証、Runtime 呼び出し、初期ツールの Lambda を仮定。[Lambda 料金](https://aws.amazon.com/lambda/pricing/) | 0.219 |
+| API Gateway REST API | 10,000 × 3.50 USD ÷ 100 万。応答が10 MB以下の場合。データ転送量は別途。[API Gateway 料金](https://aws.amazon.com/api-gateway/pricing/) | 0.035 |
+| Lambda | 40,000 件 × 0.20 USD ÷ 100 万 + 10,000 × (0.05 + 10 + 10 + 0.15) 秒 × 0.125 GB × 0.0000166667 USD／GB 秒。順に認証、応答ブリッジ、Runtime 呼び出し、初期ツールの Lambda を仮定。[Lambda 料金](https://aws.amazon.com/lambda/pricing/) | 0.429 |
 | DynamoDB の読み書き | 強整合 26,000 読み取り単位 × 0.125 USD ÷ 100 万 + 50,000 書き込み単位 × 0.625 USD ÷ 100 万。認証 1 読み取り／回、継続時の履歴メタデータと Query 各 1 単位、ツール nonce 1 書き込みと履歴の 2 項目のトランザクション（各 2 単位）を仮定。[DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/) | 0.035 |
 | DynamoDB の保存と PITR | 全テーブル平均 0.05 GB × 0.25 USD／GB 月 + PITR を有効化したキー台帳の平均 0.001 GB × 0.20 USD／GB 月。[DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/) · [PITR の単価](https://aws.amazon.com/blogs/database/run-duckdb-analytics-on-your-amazon-dynamodb-data-with-zero-etl/) | 0.013 |
 | CloudWatch Logs | 0.50 GB 取り込み × 0.50 USD／GB + 0.50 GB 月の圧縮保管 × 0.03 USD／GB 月。クエリ費は別途。[CloudWatch 料金](https://aws.amazon.com/cloudwatch/pricing/) | 0.265 |
 | 配布用 S3 | Runtime・Lambda ZIP の版を合わせて 0.10 GB 月 × 0.023 USD。S3 の操作・配信費は別途。[S3 Standard の料金例](https://docs.aws.amazon.com/solutions/latest/prebid-server-deployment-on-aws/cost1.html) | 0.002 |
-| **小計** | **KB、資料 S3、転送など下記の条件別費用を加える前** | **約 10.02** |
+| **小計** | **KB、資料 S3、転送など下記の条件別費用を加える前** | **約 10.26** |
 
 読み書きの単位は実際のサイズに合わせます。たとえば 1 KB を超える会話ターンは DynamoDB の書き込み単位が増え、Query が読む範囲が広いと読み取り単位も増えます。セッションを再利用する場合、実測した session 全体の vCPU 秒・GB 秒を使い、毎回 60 秒のアイドルを重複計上しないようにします。無効なリクエストでも API Gateway や認証 Lambda など入口の処理費が生じ得ます。[DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/) · [AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/)
 
 推論費用の計測を有効にすると、モデル呼び出し1回につき、全体と当該Runtimeの設定行を強整合で読み、上限がある範囲の月次累計を読みます。1回につき最大4回の強整合読み取りです。各回で使用量を記録できた場合は、利用イベント・全体の月次行・部署別の月次行の計3項目をトランザクションで書き込みます。項目が各1 KB以下なら、合計6書き込みリクエスト単位です。保存費と合わせて上の小計に加えます。 [DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/)
 
-Haikuや外部プロバイダを有効にする場合は、モデルと契約に対応する入出力単価で上のNova Liteの金額を置き換えます。外部プロバイダでは、既存シークレットの保管・取得費用と外部APIへのデータ転送料も見積もります。 [Secrets Manager 料金](https://aws.amazon.com/secrets-manager/pricing/)
+Claude Haiku 5.5・Sonnet 5.5・Opus 5.5や外部プロバイダを使う場合は、選択したモデル・配置先・契約に適用される入出力単価と使用量で上のNova Liteの金額を置き換えます。計測を使う場合の入力項目は[モデル設定](deployment-config.md#推論モデルとプロバイダを設定する)を参照してください。外部プロバイダでは、既存シークレットの保管・取得費用と外部APIへのデータ転送料も見積もります。[Bedrockの料金](https://aws.amazon.com/bedrock/pricing/) [Secrets Manager 料金](https://aws.amazon.com/secrets-manager/pricing/)
 
 ## 既存の Knowledge Base と資料にかかる費用
 

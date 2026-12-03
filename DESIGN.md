@@ -9,7 +9,7 @@
 | 処理 | 契約 |
 | --- | --- |
 | 入口 | POST /v1/departments/{departmentId}/invoke。JSONは prompt と任意の conversationId、provider、responseMode。入力上限32 KiB、Runtime応答上限128 KiB。GET /v1/departments/{departmentId}/jobs/{jobId} で状態と結果を取得する。 |
-| 認証 | HTTP APIとREST APIのREQUEST authorizerで同じキー検証を使う。キャッシュは両方とも0秒。X-Department-Keyの識別子で KEY# 行を強整合読み取りし、無作為な32バイト秘密のSHA-256、失効、期限、システム・部署を検査する。 |
+| 認証 | REST APIのPOSTとGETは同じREQUEST authorizerを使う。キャッシュは0秒。X-Department-Keyの識別子で KEY# 行を強整合読み取りし、無作為な32バイト秘密のSHA-256、失効、期限、システム・部署を検査する。 |
 | 認可 | 呼び出しLambdaがAPI Gatewayの検証済みコンテキストから systemId と部署スコープを取り出し、パスの部署を許可表・固定Runtime ARN表と照合する。本文は `provider` でプロバイダを選択できる。認証主体、Runtime ARN、モデルID、KB、RuntimeセッションIDは設定と認可情報で決める。 |
 | 起動 | SDKのRuntime起動は1試行。Runtime本体とDEFAULTエンドポイントを明示したIAM権限を呼び出しLambdaとジョブワーカーに付与し、Runtimeのリソースポリシーで他の主体を拒否する。 |
 | 応答 | `sync` は従来の200 JSON、`stream` は開始と終端をSSEで送信、`async` は永続化後に202とジョブIDを返す。 [応答とエラーの契約](docs/invoke-api.md) |
@@ -18,9 +18,9 @@ API統合の上限は30秒、呼び出しLambdaは28秒、Runtimeへ渡す処理
 
 非同期は `Jobs` への条件付き登録を受付とし、DynamoDB Streamsでキーだけを配送する。ワーカーは期限内の `queued` 行を条件付き更新で1回だけ取得し、台帳から入力を除いてからRuntimeを起動する。配送を再試行しても取得済みのジョブは再起動しない。Runtimeへの送信後にワーカーが止まった場合は期限後に結果不明を返す。ジョブ行はシステム・部署の組で分離し、24時間後は物理削除前でもAPIから取得できない。ワーカーは専用ロールと予約同時実行数2を持つ。Runtimeと予算は同期・SSEとも共有する。 [DynamoDB StreamsとLambda](https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-eventsourcemapping.html)
 
-キーの生値・ヘッダー、プロンプト、履歴、回答、KMS証明をログ出力しない。HTTP APIは要求ID、ルート、ステータス、所要時間のみを記録する。起動LambdaとRuntimeは同じ要求IDと部署、段階、結果分類を記録する。起動ログには原因調査用のサーバー導出セッションIDも記録する。LambdaとHTTP APIのロググループはCFnで180日。Runtimeの既定グループはサービスが作成する場合があるため、専用Lambdaが作成済み競合を許容しながら180日に設定する。稼働通知の設定は利用環境に委ねる。[既定Runtimeロググループ](https://docs.aws.amazon.com/cdk/api/v2/python/aws_cdk.aws_bedrockagentcore/IBedrockAgentRuntime.html)
+キーの生値・ヘッダー、プロンプト、履歴、回答、KMS証明をログ出力しない。起動LambdaとRuntimeは同じ要求IDと部署、段階、結果分類を記録する。起動ログには原因調査用のサーバー導出セッションIDも記録する。Lambdaと追加MCPターゲット用APIのロググループはCloudFormationで180日。Runtimeの既定グループはサービスが作成する場合があるため、専用Lambdaが作成済み競合を許容しながら180日に設定する。REST APIのアクセスログと稼働通知の設定は利用環境に委ねる。[既定Runtimeロググループ](https://docs.aws.amazon.com/cdk/api/v2/python/aws_cdk.aws_bedrockagentcore/IBedrockAgentRuntime.html)
 
-システムキーの登録・ローテーションはスタック操作から独立させる。DynamoDBに秘密を保存せず、呼び出し元の保護された設定にのみ配布する。ローテーション後も同じ systemId を使う。有効なキーが失効した後に開始する認証は即時に拒否される。進行中の認証済み呼び出しは取り消されない。[HTTP API authorizer](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-lambda-authorizer.html) [DynamoDB読み取り整合性](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html)
+システムキーの登録・ローテーションはスタック操作から独立させる。DynamoDBに秘密を保存せず、呼び出し元の保護された設定にのみ配布する。ローテーション後も同じ systemId を使う。有効なキーが失効した後に開始する認証は即時に拒否される。進行中の認証済み呼び出しは取り消されない。[REST APIのLambda authorizer](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-use-lambda-authorizer.html) [DynamoDB読み取り整合性](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html)
 
 ## 会話の主体と保持期間
 
@@ -40,7 +40,7 @@ V2 microVM ARM64で、CFnの PlatformVersion と FilesystemConfigurations[].S3Bu
 
 IAMは対象プレフィックスの ListBucket と配下の GetObject を許可し、別バケット・別プレフィックス・書き込みを明示拒否する。SSE-KMS時は設定した既存鍵のDecryptをリージョン内のS3経由に限定する。ListBucketのprefix条件はHeadBucketにも影響し得るため、実環境の疎通時にコールドマウントを確認する。バケットごとの許可プレフィックスを一覧制御でまとめ、同じバケットの別マウントも使えるようにする。Runtimeはモデルが選んだ固定 `contextFile` だけを読み、先頭2,000文字をツール結果にする。マウント自体はセッション初期化時に行う。
 
-同じリージョン・アカウントの既存KBを部署ごとに最大5件指定し、Retrieveを対応ARNに限定する。選択したKBから最大3件を検索する。検索の失敗や実行期限到達は呼び出しエラーとして扱う。RetrieveAndGenerateはKB単位のリソース制約を指定できない。初期の推論は同一リージョンのAmazon Nova Liteを非ストリームのConverseで呼ぶ。Claude Haiku 5.5を設定した場合は、対応する地理別推論プロファイルと、その候補リージョンの基盤モデルをIAMで許可する。KBの取り込み内容は所有者が確認する。[CFn Runtime](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrockagentcore-runtime.html) [Runtimeファイルシステム](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html) [Bedrock IAM認可表](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html) [Nova Lite提供リージョン](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)
+同じリージョン・アカウントの既存KBを部署ごとに最大5件指定し、Retrieveを対応ARNに限定する。選択したKBから最大3件を検索する。検索の失敗や実行期限到達は呼び出しエラーとして扱う。RetrieveAndGenerateはKB単位のリソース制約を指定できない。サンプルは同一リージョンのAmazon Nova Liteを非ストリームのConverseで呼ぶ。Claude Haiku 5.5・Sonnet 5.5・Opus 5.5は地理別推論プロファイルを指定し、選択したプロファイルと、その経由で呼べる推論先の基盤モデルにIAMを絞る。KBの取り込み内容は所有者が確認する。[CFn Runtime](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrockagentcore-runtime.html) [Runtimeファイルシステム](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-filesystem-configurations.html) [Bedrock IAM認可表](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html) [モデル設定](docs/deployment-config.md#推論モデルとプロバイダを設定する)
 
 通常構成は重複する固定プレフィックスとKB IDを拒否する。承認された合成データの検証に限り、`environment: verification` と `allowSharedVerificationData: true` の両方を指定すると、部署間で同一の固定プレフィックスとKBを参照できる。同じ部署内の再指定と親子プレフィックスの重なりは、検証環境でも拒否する。Runtime・ロール・署名鍵・会話の分離は維持する。
 

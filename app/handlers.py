@@ -48,35 +48,29 @@ def header_value(event, name):
 
 
 def route_key(event):
-    if "httpMethod" in event:
-        return f"{event['httpMethod']} {event.get('resource', '')}"
-    return event.get("routeKey")
+    return f"{event.get('httpMethod', '')} {event.get('resource', '')}"
 
 
 def authorize(event, _context):
-    arn = event.get("methodArn")
-    if arn is None:
-        return authorize_key(event)
     identity = authorize_key(event)
-    allowed = identity["isAuthorized"]
-    return {"principalId": identity.get("context", {}).get("systemId", "denied"),
+    return {"principalId": identity.get("systemId", "denied"),
             "policyDocument": {"Version": "2012-10-17", "Statement": [
-                {"Action": "execute-api:Invoke", "Effect": "Allow" if allowed else "Deny", "Resource": arn}
-            ]}, "context": identity.get("context", {})}
+                {"Action": "execute-api:Invoke", "Effect": "Allow" if identity else "Deny",
+                 "Resource": event["methodArn"]}
+            ]}, "context": identity}
 
 
 def authorize_key(event):
-    denied = {"isAuthorized": False}
     match = KEY_FORMAT.fullmatch(header_value(event, "x-department-key") or "")
     if not match or route_key(event) not in (ROUTE, JOB_ROUTE):
-        return denied
+        return {}
     kid, secret = match.groups()
     try:
         if len(decode(kid)) != 16:
-            return denied
+            return {}
         digest = hashlib.sha256(decode(secret)).hexdigest()
     except ValueError:
-        return denied
+        return {}
     row = boto3.client("dynamodb", config=Config(
         connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1}
     )).get_item(TableName=os.environ["KEY_TABLE"], Key={"pk": {"S": f"KEY#{kid}"}},
@@ -89,10 +83,10 @@ def authorize_key(event):
             or int(expires) <= int(time.time()) or not hmac.compare_digest(stored, digest)
             or not SYSTEM.fullmatch(system) or not 1 <= len(departments) <= 10
             or not all(DEPARTMENT.fullmatch(d) for d in departments)):
-        return denied
-    return {"isAuthorized": True, "context": {
+        return {}
+    return {
         "systemId": system, "departments": json.dumps(departments, separators=(",", ":"))
-    }}
+    }
 
 
 def response(code, body, request_id=None):
@@ -108,10 +102,7 @@ def invoke(event, context):
     native_id = request.get("extendedRequestId", request.get("requestId", ""))
     request_id = native_id if isinstance(native_id, str) and REQUEST_ID.fullmatch(native_id) else uuid.uuid4().hex
     department = (event.get("pathParameters") or {}).get("departmentId", "")
-    rest = "httpMethod" in event
     auth = request.get("authorizer", {})
-    if not rest:
-        auth = auth.get("lambda", {})
     system = auth.get("systemId", "")
     try:
         permitted = strict_json(auth.get("departments", "[]"))
@@ -158,10 +149,8 @@ def invoke(event, context):
         LOG.info("requestId=%s department=%s stage=input result=INVALID_REQUEST", request_id, department)
         return response(400, {"error": "INVALID_REQUEST"}, request_id)
 
-    if mode == "stream" and not rest:
-        return response(400, {"error": "STREAM_REQUIRES_REST_API"}, request_id)
     if event.get("streamPreflight") is True:
-        if rest and mode == "stream":
+        if mode == "stream":
             return response(204, {}, request_id)
         return response(400, {"error": "INVALID_REQUEST"}, request_id)
     if mode == "async":
