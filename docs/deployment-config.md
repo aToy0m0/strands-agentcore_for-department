@@ -34,15 +34,19 @@
 
 ### 推論モデルとプロバイダを設定する
 
-`config.json` の `model` はBedrockを選んだときに使うモデルです。サンプルは同一リージョンのNova Liteです。Claude Haiku 5.5を使う場合は、配置先に対応する地理別の推論プロファイルIDを指定します。
+`config.json` の `model` は、APIで `provider` を省略するか `bedrock` を指定したときに使います。[設定サンプル](../config.example.json)の `amazon.nova-lite-v1:0` は、対応する配置先と同じリージョンで推論します。Claudeを使う場合は、配置先に対応する地理別推論プロファイルIDを `model` に指定します。
 
-| 配置先 | `model` |
-| --- | --- |
-| `us-east-1`、`us-east-2`、`us-west-2` | `us.anthropic.claude-haiku-5-5` |
-| `eu-north-1` | `eu.anthropic.claude-haiku-5-5` |
-| `ap-southeast-2` | `au.anthropic.claude-haiku-5-5` |
+| 配置先の `region` | Haiku 5.5 | Sonnet 5.5 | Opus 5.5 | 推論先候補（3モデル共通） |
+| --- | --- | --- | --- | --- |
+| `us-east-1`、`us-east-2`、`us-west-2` | `us.anthropic.claude-haiku-5-5` | `us.anthropic.claude-sonnet-5-5` | `us.anthropic.claude-opus-5-5` | `us-east-1`、`us-east-2`、`us-west-2` |
+| `eu-north-1` | `eu.anthropic.claude-haiku-5-5` | `eu.anthropic.claude-sonnet-5-5` | `eu.anthropic.claude-opus-5-5` | `eu-central-1`、`eu-north-1`、`eu-south-1`、`eu-south-2`、`eu-west-1`、`eu-west-3` |
+| `ap-southeast-2` | `au.anthropic.claude-haiku-5-5` | `au.anthropic.claude-sonnet-5-5` | `au.anthropic.claude-opus-5-5` | `ap-southeast-2`、`ap-southeast-4` |
 
-Bedrockはプロファイルの候補リージョンへ推論をルーティングします。候補リージョンすべてで組織のSCPが推論を許可することと、データの地域要件を確認してください。費用計測が有効なら、変更先モデルの単価を `costControl` に設定します。[Haiku 5.5の提供リージョン](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html) [クロスリージョン推論](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html)
+たとえば、サンプルと同じ `"region": "us-east-1"` でSonnet 5.5を使う場合は、`"model": "us.anthropic.claude-sonnet-5-5"` に変更します。Opus 5.5なら `"model": "us.anthropic.claude-opus-5-5"` です。生成時に表にない配置先とプロファイルの組み合わせを拒否します。[Haiku 5.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html) [Sonnet 5.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html) [Opus 5.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-5.html)
+
+RuntimeのIAM権限は、選んだプロファイルと、そのプロファイルを経由する各推論先の基盤モデルだけに絞ります。配備前に配置先リージョンの `GetInferenceProfile` で実際の推論先を照合し、全候補でSCPが推論を許可することとデータの地域要件を確認します。[地理別クロスリージョン推論](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html)
+
+費用計測を使う場合は、配置先と選択モデルに適用される入出力100万トークンあたりのUSD単価を確認し、`costControl.inputUsdPerMillion` と `costControl.outputUsdPerMillion` に設定します。モデルを切り替えるときは同時に単価を更新します。[Bedrockの料金](https://aws.amazon.com/bedrock/pricing/) [推論費用の月次上限](operations.md#推論費用の月次上限)
 
 Anthropic、Gemini、OpenAIの直接APIを部署で有効にする場合は、`runtimeSettingsFile` が指すファイルの `providers` に指定します。[部署設定例](../runtime-settings/providers.example.json)のうち利用する項目をコピーしてください。実環境の部署設定はGit管理外の `config/sales.json` などに保存し、`runtimeSettingsFile` をそのファイルへ向けます。
 

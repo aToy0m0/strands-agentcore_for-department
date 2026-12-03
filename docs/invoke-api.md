@@ -1,6 +1,6 @@
 # 部署Runtimeの呼び出しAPI
 
-CloudFormation出力 `ResponseApiUrl` は同期JSON、SSE、非同期の3方式を同じパスで受け付けます。従来の `ApiUrl` は同期JSON、非同期の受付・照会に使えます。両方のURLで同じシステムキーと部署スコープが適用されます。 [キー運用手順](key-operations.md)
+CloudFormation出力 `ResponseApiUrl` をベースURLに使います。部署REST APIは同じPOSTで同期JSON、SSE、非同期の3方式を受け付け、GETでジョブの状態と結果を返します。両メソッドに同じシステムキーと部署スコープが適用されます。[キー運用手順](key-operations.md)
 
 ## リクエスト
 
@@ -40,11 +40,11 @@ Anthropicを使い、非同期で受け付ける例です。モデルIDと推論
 }
 ```
 
-旧試験用の `chat` と `task` は `400 INVALID_REQUEST` になります。3方式は同じ部署Runtimeとエージェントを使います。
+3方式は同じ部署Runtimeとエージェントを使います。
 
 ## SSE
 
-`ResponseApiUrl` の同じPOSTに `"responseMode":"stream"` を指定します。認可と入力検証を通過すると、`200 text/event-stream` が始まります。 `ApiUrl` に指定した場合は `400 STREAM_REQUIRES_REST_API` を返します。 [API Gatewayのレスポンスストリーミング](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html)
+`ResponseApiUrl` の同じPOSTに `"responseMode":"stream"` を指定します。認可と入力検証を通過すると、`200 text/event-stream` が始まります。[API Gatewayのレスポンスストリーミング](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html)
 
 ```text
 event: started
@@ -88,13 +88,13 @@ data: {"result":{"answer":"手続きの概要です。"},"conversationId":"01234
 
 費用上限を有効にした環境で、モデルが使用量を返さなかった場合は `502 MODEL_USAGE_UNAVAILABLE` を返します。モデル呼び出しは発生しているため、再試行前に運用担当が `requestId` で状況を確認します。
 
-同期・SSEでタイムアウトや通信切断が発生しても、サーバー側では処理や保存が完了している場合があります。自動再送を無効にし、HTTP APIのアクセスログ、Lambda、Runtimeで処理を照合します。Gatewayからエラーが返る前に切断された場合は、送信時刻と部署も記録してください。
+同期・SSEでタイムアウトや通信切断が発生しても、サーバー側では処理や保存が完了している場合があります。自動再送を無効にし、LambdaとRuntimeのログで処理を照合します。Gatewayからエラーが返る前に切断された場合は、送信時刻と部署も記録してください。
 
 会話は `systemId`・部署・プロバイダで分離されます。プロバイダを変えるときは `conversationId` を省略して新規会話を開始します。同じプロバイダ内では `responseMode` を変えて会話を続けられます。成功したターンは7日保持され、継続時には有効な直近最大6ターンを参照します。新しい会話IDは、各方式の最終成功結果から保存します。
 
 ## Pleasanterのサーバスクリプト例
 
-`apiUrl` と `departmentKey` は運用環境の保護された設定から渡します。キーやプロンプト、応答本文をログへ出力しないでください。
+`apiUrl` には `ResponseApiUrl` の値を渡します。この例はJSONを返す `sync` と `async` 用です。`departmentKey` は運用環境の保護された設定から渡します。キーやプロンプト、応答本文をログへ出力しないでください。
 
 ```javascript
 function invokeDepartment(apiUrl, departmentId, departmentKey, prompt, conversationId, provider, responseMode) {
@@ -128,11 +128,11 @@ function invokeDepartment(apiUrl, departmentId, departmentKey, prompt, conversat
 }
 ```
 
-`status === 200` かつ期待した応答項目があるときだけ成功として扱います。Pleasanter側のHTTP待機時間とサーバスクリプトの実行上限の両方を確認してください。 [Pleasanter httpClient](https://pleasanter.org/ja/manual/developers-guide/server-script/httpClient/server-script-http-client/) [Pleasanter httpClient.Post](https://pleasanter.org/ja/manual/server-script-http-client-post)
+同期では `200` と回答、非同期では `202` とジョブIDを確認します。Pleasanter側のHTTP待機時間とサーバスクリプトの実行上限の両方を確認してください。[Pleasanter httpClient](https://pleasanter.org/ja/manual/developers-guide/server-script/httpClient/server-script-http-client/) [Pleasanter httpClient.Post](https://pleasanter.org/ja/manual/server-script-http-client-post)
 
 ## Python例
 
-`department_key` は保護された設定から渡します。`requests` を使用し、通信例外を捕捉する側で再送は行わずに処理状況を確認します。
+`api_url` には `ResponseApiUrl` の値を渡します。この例は `sync` と `async` 用です。`department_key` は保護された設定から渡します。`requests` を使用し、通信例外を捕捉する側で再送は行わずに処理状況を確認します。
 
 ```python
 from urllib.parse import quote

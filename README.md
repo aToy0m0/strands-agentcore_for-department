@@ -4,13 +4,13 @@
 
 業務システムから依頼を受け付け、許可された部署の Amazon Bedrock AgentCore Runtime で処理するための構成です。初期構成は営業部・サポート部・システム部を対象にします。
 
-API Gateway のHTTP APIとREST APIは、同じLambdaオーソライザーでシステム別キーを認証します。REST APIでは、`responseMode` で同期JSON、SSE、非同期ジョブを選べます。既存HTTP APIの同期JSONとURLは継続して使えます。部署ごとに Runtime と実行ロールを分け、既存の Amazon S3 と Amazon Bedrock Knowledge Bases を参照します。ツールは共有の AgentCore Gateway を経由します。Runtime は Python 3.14 の CodeZip として配布します。
+部署 REST APIは、Lambdaオーソライザーでシステム別キーを認証します。同じPOSTで同期JSON、SSE、非同期ジョブを選べます。ジョブの状態と結果は同じ接続先のGETで取得します。部署ごとに Runtime と実行ロールを分け、既存の Amazon S3 と Amazon Bedrock Knowledge Bases を参照します。ツールは共有の AgentCore Gateway を経由します。Runtime は Python 3.14 の CodeZip として配布します。
 
 Runtime は会話履歴を DynamoDB に保存し、同じ会話 ID で呼び出されたときに読み込みます。各ターンは保存から 7 日で参照対象外になり、DynamoDB TTL が期限切れの項目を自動削除します。
 
 部署ごとに複数の既存Knowledge BaseとS3プレフィックスを設定できます。モデルが必要と判断したKB・ファイル・GatewayツールだけをRuntimeが呼び出します。設定例では営業部にKBとS3マウントを各2件指定し、マウントしたテキストをツール候補に加えています。[設定と運用](docs/deployment-config.md#部署の資料参照を設定する)
 
-Strandsのエージェントは部署ごとのPythonファイルで定義します。[営業部](agents/sales.py)、[サポート部](agents/support.py)、[システム部](agents/systems.py)の `create_agent()` で、システムプロンプトや動作を編集できます。共通のリクエスト処理は [app/runtime.py](app/runtime.py) にあります。APIで `provider` を省略するとBedrockを使い、部署で有効化したAnthropic・Gemini・OpenAIも選択できます。BedrockではClaude Haiku 5.5も設定できます。3方式で部署エージェント、モデル選択、会話キー、Strandsループを共有します。 [API仕様](docs/invoke-api.md)
+Strandsのエージェントは部署ごとのPythonファイルで定義します。[営業部](agents/sales.py)、[サポート部](agents/support.py)、[システム部](agents/systems.py)の `create_agent()` で、システムプロンプトや動作を編集できます。共通のリクエスト処理は [app/runtime.py](app/runtime.py) にあります。APIで `provider` を省略するとBedrockを使い、部署で有効化したAnthropic・Gemini・OpenAIも選択できます。BedrockではNova LiteとClaude Haiku 5.5・Sonnet 5.5・Opus 5.5から設定できます。3方式で部署エージェント、モデル選択、会話キー、Strandsループを共有します。[API仕様](docs/invoke-api.md) [モデル設定](docs/deployment-config.md#推論モデルとプロバイダを設定する)
 
 [部署別のOpenTelemetry](docs/telemetry.md)は、既存のCloudWatch Logsを指定した部署で有効にできます。
 

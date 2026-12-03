@@ -18,11 +18,12 @@ ENV = {"RUNTIMES": '{"sales":"arn:sales","systems":"arn:systems"}',
        "ACCEPTING_REQUESTS": "true", "KEY_TABLE": "keys"}
 
 
-def event(body=None, system="source-a", dep="sales"):
+def event(body=None, system="source-a", dep="sales", route=ROUTE):
+    method, resource = route.split()
     return {
-        "routeKey": ROUTE, "pathParameters": {"departmentId": dep},
+        "httpMethod": method, "resource": resource, "pathParameters": {"departmentId": dep},
         "requestContext": {"requestId": "gateway-request-id",
-                           "authorizer": {"lambda": {"systemId": system, "departments": '["sales","systems"]'}}},
+                           "authorizer": {"systemId": system, "departments": '["sales","systems"]'}},
         "body": json.dumps({"prompt": "sensitive body"} if body is None else body),
     }
 
@@ -31,14 +32,6 @@ def runtime_response(data):
     raw = json.dumps(data).encode()
     return {"statusCode": 200, "contentType": "application/json; charset=utf-8",
             "response": StreamingBody(io.BytesIO(raw), len(raw))}
-
-
-def rest_event(body):
-    req = event(body)
-    method, resource = req.pop("routeKey").split()
-    req["httpMethod"], req["resource"] = method, resource
-    req["requestContext"]["authorizer"] = req["requestContext"]["authorizer"]["lambda"]
-    return req
 
 
 class ApiTests(unittest.TestCase):
@@ -56,15 +49,20 @@ class ApiTests(unittest.TestCase):
                                    "digest": hashlib.sha256(bytes(32)).hexdigest()})
         ddb = Mock()
         ddb.get_item.side_effect = [{"Item": row}, {"Item": {**row, "revoked": {"BOOL": True}}}]
-        auth_event = {"routeKey": ROUTE, "headers": {"X-Department-Key": f"{kid}.{secret}"}}
+        method, resource = ROUTE.split()
+        auth_event = {"httpMethod": method, "resource": resource, "methodArn": "arn:method",
+                      "headers": {"X-Department-Key": f"{kid}.{secret}"}}
         with patch.object(handlers.boto3, "client", return_value=ddb):
             approved = handlers.authorize(auth_event, None)
             self.assertEqual(approved["context"]["departments"], '["sales"]')
+            self.assertEqual(approved["policyDocument"]["Statement"][0]["Effect"], "Allow")
             self.assertNotIn(secret, json.dumps(approved))
-            self.assertFalse(handlers.authorize(auth_event, None)["isAuthorized"])
-            self.assertFalse(handlers.authorize({"routeKey": ROUTE, "headers": {
+            revoked = handlers.authorize(auth_event, None)
+            self.assertEqual(revoked["policyDocument"]["Statement"][0]["Effect"], "Deny")
+            duplicate = handlers.authorize({**auth_event, "headers": {
                 "X-Department-Key": f"{kid}.{secret}", "x-department-key": f"{kid}.{secret}"
-            }}, None)["isAuthorized"])
+            }}, None)
+            self.assertEqual(duplicate["policyDocument"]["Statement"][0]["Effect"], "Deny")
         ddb.get_item.assert_called_with(TableName="keys", Key={"pk": {"S": "KEY#" + kid}}, ConsistentRead=True)
 
     def test_success_launch_failure_and_timeout_each_call_once(self):
@@ -117,7 +115,7 @@ class ApiTests(unittest.TestCase):
         with patch.object(handlers.boto3, "client", return_value=sdk), patch.object(handlers.time, "time", return_value=10):
             implicit = handlers.invoke(event(conv), self.context)
             explicit = handlers.invoke(event({**conv, "provider": "bedrock", "responseMode": "sync"}), self.context)
-            stream = rest_event({**conv, "responseMode": "stream"})
+            stream = event({**conv, "responseMode": "stream"})
             self.assertEqual(handlers.invoke({**stream, "streamPreflight": True}, self.context)["statusCode"], 204)
             streamed = handlers.invoke({**stream, "streamDeadline": 33}, self.context)
             for provider in ("anthropic", "gemini", "openai"):
@@ -125,8 +123,6 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(handlers.invoke(event({**conv, "provider": "other"}), self.context)["statusCode"], 400)
             for invalid in (None, "chat", "task", "", [], {}):
                 self.assertEqual(handlers.invoke(event({**conv, "responseMode": invalid}), self.context)["statusCode"], 400)
-            legacy_stream = handlers.invoke(event({**conv, "responseMode": "stream"}), self.context)
-            self.assertEqual(json.loads(legacy_stream["body"])["error"], "STREAM_REQUIRES_REST_API")
         self.assertEqual(implicit, explicit)
         self.assertEqual(implicit, streamed)
         self.assertEqual(json.loads(implicit["body"])["result"], {"answer": "complete"})

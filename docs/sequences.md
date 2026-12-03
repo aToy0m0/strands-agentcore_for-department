@@ -7,7 +7,7 @@
 ```mermaid
 sequenceDiagram
     participant C as 業務システム
-    participant A as API Gateway
+    participant A as API Gateway REST API
     participant O as Authorizer Lambda
     participant K as DynamoDB キー台帳
     participant B as REST 応答ブリッジ
@@ -24,20 +24,18 @@ sequenceDiagram
     alt 認証拒否
         A-->>C: Gatewayの認証エラー
     else 認証済み
-        alt REST APIのPOST
-            A->>B: InvokeWithResponseStream
-            B->>I: 検証済みの認証コンテキストと入力
-        else 既存HTTP API
-            A->>I: 検証済みの認証コンテキストと入力
-        end
+        A->>B: InvokeWithResponseStream
+        B->>I: 検証済みの認証コンテキストと入力
         I->>I: 部署認可・受付状態・入力を確認
         alt 拒否または不正
-            I-->>C: JSONエラー（API Gateway経由）
+            I-->>B: JSONエラー
+            B-->>C: JSONエラー（API Gateway経由）
         else sync
             I->>R: 対象部署のDEFAULTを起動
             R-->>I: 最終結果
-            I-->>C: JSON（API Gateway経由）
-        else stream（REST）
+            I-->>B: 最終JSON
+            B-->>C: JSON（API Gateway経由）
+        else stream
             I-->>B: 事前検証成功
             B-->>C: started（API Gateway経由のSSE）
             B->>I: 残り時間内で実行
@@ -48,7 +46,8 @@ sequenceDiagram
         else async
             I->>J: システム・部署別キーで条件付き登録
             J-->>I: 保存済み
-            I-->>C: 202とジョブID（API Gateway経由）
+            I-->>B: 202とジョブID
+            B-->>C: 202とジョブID（API Gateway経由）
             par 非同期処理
                 J-->>W: DynamoDB Streamsでキーを配送
                 W->>J: 期限内に実行権を条件付きで取得
@@ -81,7 +80,8 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant C as クライアント（Pleasanter／Python）
-    participant H as API Gateway
+    participant H as API Gateway REST API
+    participant F as REST 応答ブリッジ
     participant L as 呼び出しLambda
     participant A as 部署 AgentCore Runtime V2（Python実行）
     participant M as 選択したモデルAPI
@@ -97,7 +97,8 @@ sequenceDiagram
     end
 
     C->>H: POST /v1/departments/{departmentId}/invoke
-    H->>L: 認証成功後、本文と認証コンテキストを渡す
+    H->>F: 認証成功後、本文と認証コンテキストを渡す
+    F->>L: 部署Runtimeの呼び出しを依頼
     L->>L: 部署・systemId・会話ID・外部providerでセッションIDを導出
     L->>A: InvokeAgentRuntime（DEFAULT、provider）
     alt セッションが稼働中
@@ -111,7 +112,8 @@ sequenceDiagram
         A->>A: 部署の許可済みプロバイダとモデルを照合
         break 部署で未設定
             A-->>L: PROVIDER_NOT_ENABLED
-            L-->>H: 403
+            L-->>F: 403
+            F-->>H: 403
             H-->>C: 403 PROVIDER_NOT_ENABLED
         end
     end
@@ -130,7 +132,8 @@ sequenceDiagram
             B-->>A: 設定値と累積推論費用
             break 部署Runtime別または全体の月次上限に到達
                 A-->>L: MODEL_BUDGET_EXCEEDED
-                L-->>H: 429
+                L-->>F: 429
+                F-->>H: 429
                 H-->>C: 429 MODEL_BUDGET_EXCEEDED
             end
         end
@@ -139,7 +142,8 @@ sequenceDiagram
         opt 推論費用の計測が有効
             break 使用量が不明
                 A-->>L: MODEL_USAGE_UNAVAILABLE
-                L-->>H: 502
+                L-->>F: 502
+                F-->>H: 502
                 H-->>C: 502 MODEL_USAGE_UNAVAILABLE
             end
             A->>B: 利用イベントを保存し、全体と当該Runtimeの月次累計を加算
@@ -168,7 +172,8 @@ sequenceDiagram
         A-)W: イベント・トレース・メトリクスをバックグラウンド送信
     end
     A-->>L: 回答を同期で返す
-    L-->>H: chatまたはtask形式の回答、conversationId、requestId
+    L-->>F: 最終回答、conversationId、requestId
+    F-->>H: 応答方式に応じた結果
     H-->>C: 元のHTTPリクエストに応答
 ```
 
