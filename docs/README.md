@@ -8,6 +8,7 @@
 | [資料一覧](README.md) | リポジトリの公開資料への入口 |
 | [CDKデプロイ手順](deployment.md) | 標準のデプロイ経路と実行順 |
 | [デプロイ設定の準備](deployment-config.md) | 事前に用意するAWSリソース、Bedrockのモデル・推論先、config.jsonの設定例 |
+| [Amazon BedrockでClaude 5.5を有効にする](bedrock-claude-access.md) | モデル契約、推論プロファイル、配備前の利用可否の確認 |
 | [デプロイ後の運用](operations.md) | 疎通、予算設定、キー台帳の再利用、検証環境の削除 |
 | [システム別キーの運用](key-operations.md) | キーの発行、DynamoDB登録、ローテーション、部署追加、失効 |
 | [部署Runtimeの呼び出しAPI](invoke-api.md) | Pleasanter／Python向けのリクエスト、応答、接続例 |

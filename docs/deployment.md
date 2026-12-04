@@ -85,6 +85,8 @@ $identity | Select-Object Account, Arn
 Invoke-DeploymentAws $readProfile @('cloudformation','list-stacks','--output','table',
     '--query',"StackSummaries[?StackName=='$stack' && StackStatus!='DELETE_COMPLETE'].[StackId,StackStatus]")
 if ($cfg.model -match '^(us|eu|au)\.anthropic\.') {
+    $modelId = ($cfg.model -split '\.', 2)[1]
+    Invoke-DeploymentAws $readProfile @('bedrock','get-foundation-model-availability','--model-id',$modelId)
     Invoke-DeploymentAws $readProfile @('bedrock','get-inference-profile','--inference-profile-identifier',$cfg.model)
 } else {
     Invoke-DeploymentAws $readProfile @('bedrock','get-foundation-model-availability','--model-id',$cfg.model)
@@ -113,7 +115,7 @@ foreach ($dept in $cfg.departments.Values) {
 }
 ```
 
-認証主体、アカウント、リージョン、配布バケットの `Enabled`、KB の `ACTIVE` を確認します。S3 の `LocationConstraint` が `null` なら `us-east-1` です。Nova Liteはリージョンと利用資格が `AVAILABLE`、認可が `AUTHORIZED` であることを確認します。Claude 5.5の推論プロファイルでは `status` が `ACTIVE` であることを確認し、`models[].modelArn` のモデルIDとリージョンを[モデル設定表](deployment-config.md#推論モデルとプロバイダを設定する)に照合します。契約欄が返る場合も確認してください。ここでの確認は現在の主体による管理面の照会です。Runtime ロールでの実アクセスは疎通で確かめます。サンプルの S3・KB・ZIP 参照は架空です。既存の配布物を使う場合は両 ZIP の実際の VersionIdを読み取り確認し、新規配布の場合は承認後に確定します。更新時は `describe-stacks` と `get-template` も取得し、現在のスタックとテンプレートを照合します。[モデル利用可否の CLI](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-foundation-model-availability.html)
+認証主体、アカウント、リージョン、配布バケットの `Enabled`、KB の `ACTIVE` を確認します。S3 の `LocationConstraint` が `null` なら `us-east-1` です。Nova Liteはリージョンと利用資格が `AVAILABLE`、認可が `AUTHORIZED` であることを確認します。Claude 5.5の推論プロファイルでは `status` が `ACTIVE` であることを確認し、`models[].modelArn` のモデルIDとリージョンを[モデル設定表](deployment-config.md#推論モデルとプロバイダを設定する)に照合します。Claude 5.5の契約状態も `AVAILABLE` であることを確認します。`NOT_AVAILABLE` の場合は[Claudeの利用有効化手順](bedrock-claude-access.md)を参照してください。ここでの確認は現在の主体による管理面の照会です。Runtime ロールでの実アクセスは疎通で確かめます。サンプルの S3・KB・ZIP 参照は架空です。既存の配布物を使う場合は両 ZIP の実際の VersionIdを読み取り確認し、新規配布の場合は承認後に確定します。更新時は `describe-stacks` と `get-template` も取得し、現在のスタックとテンプレートを照合します。[モデル利用可否の CLI](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-foundation-model-availability.html)
 
 対象リージョンの CloudFormation Registry から Runtime 定義を取得して lint します。`cfn-lint` 1.57.2 の同梱 Runtime スキーマには `S3BucketMount` がありません。
 
