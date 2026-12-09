@@ -11,12 +11,14 @@
 | 入口 | POST /v1/departments/{departmentId}/invoke。JSONは prompt と任意の conversationId、provider、responseMode。入力上限32 KiB、Runtime応答上限128 KiB。GET /v1/departments/{departmentId}/jobs/{jobId} で状態と結果を取得する。 |
 | 認証 | REST APIのPOSTとGETは同じREQUEST authorizerを使う。キャッシュは0秒。X-Department-Keyの識別子で KEY# 行を強整合読み取りし、無作為な32バイト秘密のSHA-256、失効、期限、システム・部署を検査する。 |
 | 認可 | 呼び出しLambdaがAPI Gatewayの検証済みコンテキストから systemId と部署スコープを取り出し、パスの部署を許可表・固定Runtime ARN表と照合する。本文は `provider` でプロバイダを選択できる。認証主体、Runtime ARN、モデルID、KB、RuntimeセッションIDは設定と認可情報で決める。 |
-| 起動 | SDKのRuntime起動は1試行。Runtime本体とDEFAULTエンドポイントを明示したIAM権限を呼び出しLambdaとジョブワーカーに付与し、Runtimeのリソースポリシーで他の主体を拒否する。 |
-| 応答 | `sync` は従来の200 JSON、`stream` は開始と終端をSSEで送信、`async` は永続化後に202とジョブIDを返す。 [応答とエラーの契約](docs/invoke-api.md) |
+| 起動 | SDKのRuntime起動は1試行。Runtime本体とDEFAULTエンドポイントを明示したIAM権限を呼び出しLambda、REST応答ブリッジ、ジョブワーカーに付与する。Runtimeのリソースポリシーも同じ3ロールに限定する。 |
+| 応答 | `sync` は200 JSON、`stream` はAG-UIのライフサイクルとテキスト差分をSSEで送信、`async` は永続化後に202とジョブIDを返す。 [応答とエラーの契約](docs/invoke-api.md) |
 
-API統合の上限は30秒、呼び出しLambdaは28秒、Runtimeへ渡す処理予算は全方式で最大23秒。REST APIのPOSTにはストリーミング統合を使い、Node.jsの `ResponseBridge` が同じ呼び出しLambdaに処理を委譲する。SSEは事前検証後に開始イベントを送り、Runtimeの最終JSONから終端イベントを作る。クライアント切断時もRuntimeや履歴書き込みが完了する場合がある。 [API Gatewayのストリーミング制約](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html) [Lambdaストリーミング統合](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode-lambda.html)
+API統合の上限は30秒、呼び出しLambdaは28秒、Runtimeへ渡す処理予算は全方式で最大23秒。REST APIのPOSTはNode.jsの `ResponseBridge` に接続する。呼び出しLambdaが部署認可と入力検証を行い、同期・非同期では従来どおりJSONを返す。SSEでは認可済みのRuntime起動情報をブリッジへ返す。ブリッジは同じ部署Runtimeを起動し、テキスト差分と実行結果をAG-UIに変換する。Bedrockではストリーム時に `ConverseStream` を使う。クライアント切断後にRuntime処理や履歴書き込みが完了する場合がある。 [AgentCoreのHTTP契約](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-http-protocol-contract.html) [Lambdaストリーミング統合](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode-lambda.html)
 
 非同期は `Jobs` への条件付き登録を受付とし、DynamoDB Streamsでキーだけを配送する。ワーカーは期限内の `queued` 行を条件付き更新で1回だけ取得し、台帳から入力を除いてからRuntimeを起動する。配送を再試行しても取得済みのジョブは再起動しない。Runtimeへの送信後にワーカーが止まった場合は期限後に結果不明を返す。ジョブ行はシステム・部署の組で分離し、24時間後は物理削除前でもAPIから取得できない。ワーカーは専用ロールと予約同時実行数2を持つ。Runtimeと予算は同期・SSEとも共有する。 [DynamoDB StreamsとLambda](https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-eventsourcemapping.html)
+
+ジョブの進捗イベントは同じジョブ行から再現する。イベント照会は既存の認可、強整合読み取りとTTLを共有する。外部へ公開するストリームのデータは実行ID、メッセージID、モデルの表向きの回答テキスト、固定のエラーコードに限定する。
 
 キーの生値・ヘッダー、プロンプト、履歴、回答、KMS証明をログ出力しない。起動LambdaとRuntimeは同じ要求IDと部署、段階、結果分類を記録する。起動ログには原因調査用のサーバー導出セッションIDも記録する。Lambdaと追加MCPターゲット用APIのロググループはCloudFormationで180日。Runtimeの既定グループはサービスが作成する場合があるため、専用Lambdaが作成済み競合を許容しながら180日に設定する。REST APIのアクセスログと稼働通知の設定は利用環境に委ねる。[既定Runtimeロググループ](https://docs.aws.amazon.com/cdk/api/v2/python/aws_cdk.aws_bedrockagentcore/IBedrockAgentRuntime.html)
 

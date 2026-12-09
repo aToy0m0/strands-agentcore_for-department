@@ -67,7 +67,7 @@ def submit(department, system, payload, provider, idempotency_key):
     return 202, {"jobId": job_id}
 
 
-def lookup(department, system, job_id):
+def lookup(department, system, job_id, *, include_events=False):
     item = store().get_item(TableName=os.environ["JOB_TABLE"], ConsistentRead=True,
                             Key=attributes({"pk": f"JOB#{scope(department, system)}#{job_id}"})).get("Item")
     if not item:
@@ -86,7 +86,25 @@ def lookup(department, system, job_id):
     elif state == "running" and row["runUntil"] <= now:
         result.update(state="failed", error="JOB_OUTCOME_UNKNOWN", statusCode=502,
                       invocationId=row["invocationId"])
+    if include_events:
+        result["events"] = job_events(job_id, row, result)
     return 200, result
+
+
+def job_events(job_id, row, result):
+    # The ledger's conditional transitions are the durable source of order.
+    # A poll always returns the same prefix, including for rows created before SSE support.
+    run_id = row["invocationId"]
+    run = {"threadId": job_id, "runId": run_id}
+    events = [{"type": "RUN_STARTED", **run},
+              {"type": "CUSTOM", "name": "department.job.status", "value": {"state": "queued"}}]
+    if "runUntil" in row:
+        events.append({"type": "CUSTOM", "name": "department.job.status", "value": {"state": "running"}})
+    if result["state"] == "succeeded":
+        events.append({"type": "RUN_FINISHED", **run})
+    elif result["state"] == "failed":
+        events.append({"type": "RUN_ERROR", "code": result["error"], "message": "ジョブの実行に失敗しました"})
+    return [{"eventId": f"{run_id}:{index}", "event": event} for index, event in enumerate(events, 1)]
 
 
 def run(event, context, run_request):

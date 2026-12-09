@@ -11,6 +11,7 @@
 | [デプロイ後の運用](operations.md) | 疎通、予算設定、キー台帳の再利用、検証環境の削除 |
 | [システム別キーの運用](key-operations.md) | キーの発行、DynamoDB登録、ローテーション、部署追加、失効 |
 | [部署Runtimeの呼び出しAPI](invoke-api.md) | Pleasanter／Python向けのリクエスト、応答、接続例 |
+| [部署APIのAG-UI接続](ag-ui-compatibility.md) | クライアントの接続、ストリームの処理、ローカルテスト |
 | [部署Runtimeのシーケンス仕様](sequences.md) | API Gatewayの受付、Runtimeの起動、部署Runtime別・全体の月次上限の判定と使用量の記録、モデルによる資料・ツールの選択、共有Gatewayの認可 |
 | [部署別のOpenTelemetry](telemetry.md) | OTelの設定とCloudWatchでの確認 |
 | [外部プロバイダの部署設定例](../runtime-settings/providers.example.json) | Anthropic・Gemini・OpenAIのモデルIDとシークレット参照名の書式 |

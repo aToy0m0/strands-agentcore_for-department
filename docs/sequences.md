@@ -36,13 +36,24 @@ sequenceDiagram
             I-->>B: 最終JSON
             B-->>C: JSON（API Gateway経由）
         else stream
-            I-->>B: 事前検証成功
-            B-->>C: started（API Gateway経由のSSE）
-            B->>I: 残り時間内で実行
-            I->>R: 同じ対象部署のDEFAULTを起動
-            R-->>I: 最終結果
-            I-->>B: 結果またはエラー
-            B-->>C: result／invocation_error（SSE）
+            I-->>B: 部署ARN・会話ID・スコープ済み実行情報
+            B-->>C: RUN_STARTED（API Gateway経由のSSE）
+            B->>R: 同じ対象部署のDEFAULTを起動、Accept text/event-stream
+            loop テキストを生成したモデルラウンド
+                R-->>B: 最初の回答差分
+                B-->>C: TEXT_MESSAGE_START
+                loop 回答差分が届くたび
+                    B-->>C: TEXT_MESSAGE_CONTENT
+                    R-->>B: 次の回答差分またはラウンド終了
+                end
+                B-->>C: TEXT_MESSAGE_END
+            end
+            alt 履歴の保存まで成功
+                R-->>B: 成功終端
+                B-->>C: RUN_FINISHED
+            else Runtimeエラー・タイムアウト・不正な応答
+                B-->>C: 開いているテキストを閉じてRUN_ERROR
+            end
         else async
             I->>J: システム・部署別キーで条件付き登録
             J-->>I: 保存済み
@@ -66,7 +77,7 @@ sequenceDiagram
                     A->>I: 認証済みの照会
                     I->>J: システム・部署別キーで強整合読み取り
                     J-->>I: 状態と保存済み結果
-                    I-->>C: 状態と結果（API Gateway経由）
+                    I-->>C: 状態・結果、指定時は再読可能な進捗イベント
                 end
             end
         end
@@ -75,7 +86,7 @@ sequenceDiagram
 
 ## Runtimeの起動と内部処理
 
-呼び出しLambdaとジョブワーカーは、同じ関数で対象部署の `DEFAULT` エンドポイントを同期で呼びます。新規会話では会話IDを採番し、部署ID、認証済み `systemId`、会話IDからRuntimeのセッションIDを導出します。外部プロバイダ指定時はプロバイダ名も導出に含めます。同じ会話のセッションが稼働中なら、その実行環境を再利用します。 [AWSのセッション仕様](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-sessions.html)
+呼び出しLambdaが新規会話IDを採番し、部署ID、認証済み `systemId`、会話IDからRuntimeのセッションIDを導出します。外部プロバイダ指定時はプロバイダ名も導出に含めます。この導出を3方式で共有し、稼働中の同じ会話は実行環境を再利用します。以下は同期呼び出しでの例です。非同期ワーカーも同じJSON契約でRuntimeを起動します。SSEでは同じエージェントループの回答差分をREST応答ブリッジへ逐次返します。 [AWSのセッション仕様](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-sessions.html)
 
 ```mermaid
 sequenceDiagram
