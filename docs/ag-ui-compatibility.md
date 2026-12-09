@@ -18,3 +18,5 @@
 node --test tests/response_stream.test.cjs
 python -m unittest discover -s tests
 ```
+
+Node.jsの標準テストは、固定の応答を使ってUTF-8やSSEフレームの分割、メッセージの連結順、正常・異常終端を検証します。外部アダプターを使う追加テストは標準設定ではスキップされます。Pythonのテストは、ローカルHTTPでの逐次応答と履歴保存、同期JSON、非同期イベントの再読、部署・システム境界を検証します。これらのテストはAWS環境に接続せずに実行できます。
