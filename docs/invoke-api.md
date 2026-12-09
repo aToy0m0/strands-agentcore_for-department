@@ -57,7 +57,7 @@ Anthropicを使い、非同期で受け付ける例です。モデルIDと推論
 }
 ```
 
-`incomplete.reason` は `MODEL_CALL_LIMIT` か `TOOL_CALL_LIMIT` です。報告は会話のターンとして保存されるため、同じ `conversationId` で対象を絞った続きの依頼を送れます。
+`incomplete.reason` は `MODEL_CALL_LIMIT` か `TOOL_CALL_LIMIT` です。報告を要約する推論が失敗した場合も、停止理由、完了したツール操作と取得状況、最終回答が未完了であることを返します。報告は会話のターンとして保存されるため、同じ `conversationId` で対象を絞った続きの依頼を送れます。
 
 ## SSE
 

@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from app import call_limits, handlers, runtime
 from test_api import event, runtime_response
-from test_jobs import JobsTests
+import test_jobs
 
 KBS = ["EXAMPLE001", "EXAMPLE002", "EXAMPLE003", "EXAMPLE004", "EXAMPLE005", "EXAMPLE006", "EXAMPLE007"]
 
@@ -78,7 +78,12 @@ class CallLimitTests(unittest.TestCase):
         self.assertIn("Do not request tools now.", loop_system)
         report = self.requests()[2]
         self.assertNotIn("toolConfig", report)
-        self.assertEqual(report["system"][0]["text"], call_limits.REPORT_SYSTEM_PROMPT)
+        report_system = report["system"][0]["text"]
+        self.assertIn(call_limits.REPORT_SYSTEM_PROMPT, report_system)
+        self.assertIn("Main model calls: 2 used of 3; 1 remaining", report_system)
+        self.assertIn("Tool rounds: 1 used of 2; 1 remaining", report_system)
+        self.assertIn("Tool operations: 5 used of 5; 0 remaining", report_system)
+        self.assertIn("Report model calls: 0 used of 1; 0 remaining after this call.", report_system)
         payload = json.loads(report["messages"][0]["content"][0]["text"])
         self.assertEqual(payload["stopReason"], "TOOL_CALL_LIMIT")
         self.assertEqual([item["tool"] for item in payload["confirmedToolResults"]], first)
@@ -114,22 +119,51 @@ class CallLimitTests(unittest.TestCase):
         answer = result["result"]["answer"]
         self.assertIn("search_kb_1", answer)
         self.assertIn("search_kb_2", answer)
+        self.assertEqual(answer.count("検索で本文のある抜粋を1件取得"), 2)
         self.assertIn(call_limits.fallback_body(), answer)
         self.assertNotIn("sensitive", answer)
         self.assertNotIn("excerpt from", answer)
         self.assertEqual(self.kb.retrieve.call_count, 2)
 
-    def test_report_that_requests_a_tool_falls_back_without_running_it(self):
-        result = self.run_turns(tool_turn("search_kb_1"), tool_turn("search_kb_2"), tool_turn("search_kb_3"),
-                                tool_turn("search_kb_4"))
+    def test_report_that_requests_a_tool_is_accounted_and_falls_back_without_running_it(self):
+        usage = {"inputTokens": 100, "outputTokens": 20, "totalTokens": 120}
+        self.cfg.update(BUDGET_TABLE="budget", BUDGET_SETTINGS='{"inputRate":1,"outputRate":1}')
+        with patch.object(runtime, "assert_can_invoke") as check, patch.object(runtime, "record_usage") as record:
+            result = self.run_turns(*({**tool_turn(f"search_kb_{index}"), "usage": usage}
+                                      for index in range(1, 5)))
         self.assertIn(call_limits.fallback_body(), result["result"]["answer"])
         self.assertEqual(self.kb.retrieve.call_count, 2)
+        self.assertEqual(check.call_count, 4)
+        self.assertEqual([call.args[5] for call in record.call_args_list],
+                         ["request-id", "request-id:1", "request-id:2", "request-id:3"])
+        self.assertEqual(record.call_args.args[7], usage)
+
+
+class ReportHeaderTests(unittest.TestCase):
+    def test_fallback_header_describes_each_result_without_its_content(self):
+        results = [("search_kb_1", {"excerpts": ["secret excerpt", " "]}),
+                   ("read_file_1", {"text": "secret body"}),
+                   ("department_info_1", {"department": "sales", "label": "secret label"})]
+        header = call_limits.report_header(call_limits.MODEL_LIMIT, results)
+        self.assertIn("元の依頼は完了していません。モデル呼び出しの上限", header)
+        self.assertIn("完了したツール操作は3件です。", header)
+        self.assertIn("- search_kb_1（検索で本文のある抜粋を1件取得）", header)
+        self.assertIn("- read_file_1（資料の本文を11文字読み取り）", header)
+        self.assertIn("- department_info_1（所属部署を確認）", header)
+        self.assertNotIn("secret", header)
+
+    def test_fallback_header_without_results(self):
+        header = call_limits.report_header(call_limits.TOOL_LIMIT, [])
+        self.assertIn("完了したツール操作は0件です。", header)
 
 
 class IncompleteDeliveryTests(unittest.TestCase):
     """Sync, stream and async all deliver the report and mark the request incomplete."""
 
-    setUp, submit, poll, delivery = JobsTests.setUp, JobsTests.submit, JobsTests.poll, JobsTests.delivery
+    setUp = test_jobs.JobsTests.setUp
+    submit = test_jobs.JobsTests.submit
+    poll = test_jobs.JobsTests.poll
+    delivery = test_jobs.JobsTests.delivery
 
     def test_incomplete_report_reaches_every_response_mode(self):
         report = {"answer": "progress report", "incomplete": {"reason": "TOOL_CALL_LIMIT"}}

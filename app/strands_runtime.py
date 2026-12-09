@@ -107,16 +107,19 @@ class RequestModel(Model):
         """Use the single accounted report slot. No tool specifications are sent."""
         if self.report_calls >= REPORT_MODEL_CALLS:
             raise ValueError("report call limit")
+        system = (f"{REPORT_SYSTEM_PROMPT}\n\n{self.budget.stopped_status()}\n"
+                  f"Report model calls: {self.report_calls} used of {REPORT_MODEL_CALLS}; "
+                  f"{REPORT_MODEL_CALLS - self.report_calls - 1} remaining after this call.")
         self.report_calls += 1
-        parts, stop = [], None
-        async for event in self.invoke(self.report_timeout, messages, None, REPORT_SYSTEM_PROMPT,
-                                       system_prompt_content=[{"text": REPORT_SYSTEM_PROMPT}]):
-            if "toolUse" in event.get("contentBlockStart", {}).get("start", {}):
-                raise ValueError("report requested a tool")
+        parts, stop, requested_tool = [], None, False
+        async for event in self.invoke(self.report_timeout, messages, None, system,
+                                       system_prompt_content=[{"text": system}]):
+            # Consume usage metadata before discarding invalid output.
+            requested_tool |= "toolUse" in event.get("contentBlockStart", {}).get("start", {})
             parts.append(event.get("contentBlockDelta", {}).get("delta", {}).get("text", ""))
             stop = event.get("messageStop", {}).get("stopReason", stop)
         text = "".join(parts).strip()
-        if stop not in {"end_turn", "max_tokens", "stop_sequence"} or not text:
+        if requested_tool or stop not in {"end_turn", "max_tokens", "stop_sequence"} or not text:
             raise ValueError("invalid report output")
         return text
 
@@ -154,7 +157,7 @@ class ToolBoundary:
         def invoke_source():
             try:
                 result = self.execute(operation, value)
-                self.results.append((name, description, result))
+                self.results.append((name, result))
                 return {"status": "success", "content": [{"json": result}]}
             except Exception as exc:
                 self.failure = exc

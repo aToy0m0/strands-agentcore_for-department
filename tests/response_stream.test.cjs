@@ -83,3 +83,18 @@ test("Runtime errors after SSE start are terminal events with the original statu
   assert.match(Buffer.concat(chunks).toString(),
     /event: invocation_error\ndata: {"error":"MODEL_BUDGET_EXCEEDED","requestId":"request","statusCode":429}/);
 });
+
+test("SSE sends an incomplete report in the result event", async () => {
+  const report = { answer: "progress", incomplete: { reason: "MODEL_CALL_LIMIT" } };
+  const { handler } = bridge((request) => request.streamPreflight ? reply(204, {}) :
+    reply(200, { result: report, conversationId: "conversation" }));
+  const output = new PassThrough();
+  const chunks = [];
+  output.on("data", (chunk) => chunks.push(chunk));
+  await handler({ body: '{"responseMode":"stream"}' }, output, context);
+  const events = Buffer.concat(chunks).toString().trimEnd().split("\n\n");
+  assert.equal(events.length, 2);
+  const [event, data] = events[1].split("\n");
+  assert.equal(event, "event: result");
+  assert.deepEqual(JSON.parse(data.slice("data: ".length)), { result: report, conversationId: "conversation" });
+});
