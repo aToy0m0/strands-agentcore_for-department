@@ -20,6 +20,13 @@ class TemplateTests(unittest.TestCase):
             department.update(bucket=mount["bucket"], prefix=mount["prefix"], kb=department.pop("knowledgeBases")[0])
         self.base = generate.stack(self.config)["Resources"]
 
+    def test_lambda_runtimes_are_supported_versions(self):
+        runtimes = {name: r["Properties"]["Runtime"] for name, r in self.base.items()
+                    if r["Type"] == "AWS::Lambda::Function"}
+        self.assertEqual(runtimes.pop("ResponseBridge"), "nodejs26.x")
+        self.assertTrue(runtimes)
+        self.assertEqual(set(runtimes.values()), {"python3.12"})
+
     def test_initial_shape_and_explicit_log_retention(self):
         counts = Counter(r["Type"] for r in self.base.values())
         self.assertEqual(counts["AWS::Lambda::Function"], 6)
