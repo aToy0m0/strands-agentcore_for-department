@@ -94,8 +94,15 @@ class ModelProviderTests(unittest.TestCase):
               patch.object(runtime, "record_usage") as record,
               patch.object(runtime, "execute_tool", return_value={"excerpts": ["example"]}) as call_tool,
               patch.object(http_sdk.AsyncClient, "send", autospec=True, side_effect=send) as http):
-            result = runtime.run(self.payload(provider), config)
+            chunks = []
+
+            def on_text(text):
+                append.assert_not_called()
+                chunks.append(text)
+
+            result = runtime.run(self.payload(provider), config, on_text=on_text)
         self.assertEqual(result, {"ok": True, "result": {"answer": "complete"}})
+        self.assertEqual(chunks, ["complete", None])
         secrets.get_secret_value.assert_called_once_with(SecretId=secret_arn, VersionStage="AWSCURRENT")
         append.assert_called_once()
         self.assertEqual(http.call_count, len(responses))

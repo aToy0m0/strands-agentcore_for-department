@@ -241,12 +241,14 @@ def statement(action, resource, conditions=None, effect="Allow"):
 
 def bedrock_model_access(model, source_region):
     if model == MODEL:
-        return [statement("bedrock:InvokeModel", arn("bedrock:${AWS::Region}::foundation-model/" + model))]
+        return [statement(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+                          arn("bedrock:${AWS::Region}::foundation-model/" + model))]
     profile = arn("bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/" + model)
     foundation_model, routes = BEDROCK_PROFILES[model]
     targets = [arn(f"bedrock:{region}::foundation-model/{foundation_model}") for region in routes[source_region]]
-    return [statement("bedrock:InvokeModel", profile),
-            statement("bedrock:InvokeModel", targets, {"StringEquals": {"bedrock:InferenceProfileArn": profile}})]
+    actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+    return [statement(actions, profile),
+            statement(actions, targets, {"StringEquals": {"bedrock:InferenceProfileArn": profile}})]
 
 
 def policy(statements):
@@ -569,17 +571,19 @@ def stack(cfg):
                 *([statement("secretsmanager:GetSecretValue", secrets, scope)] if secrets else []),
             ]),
         })
+        allowed_invokers = ["${InvokerArn}", "${WorkerArn}", "${BridgeArn}"]
         guard = policy([
             {"Effect": "Deny", "Principal": "*", "Resource": "${RuntimeArn}",
              "Action": ["bedrock-agentcore:InvokeAgentRuntime", "bedrock-agentcore:InvokeAgentRuntimeForUser",
                         "bedrock-agentcore:InvokeAgentRuntimeCommand"],
-             "Condition": {"ArnNotEquals": {"aws:PrincipalArn": ["${InvokerArn}", "${WorkerArn}"]}}},
-            {"Effect": "Allow", "Principal": {"AWS": ["${InvokerArn}", "${WorkerArn}"]},
+             "Condition": {"ArnNotEquals": {"aws:PrincipalArn": allowed_invokers}}},
+            {"Effect": "Allow", "Principal": {"AWS": allowed_invokers},
              "Action": "bedrock-agentcore:InvokeAgentRuntime", "Resource": "${RuntimeArn}"},
         ])
         add(base + "InvokeGuard", "AWS::BedrockAgentCore::ResourcePolicy", "直接起動を呼び出しLambdaに限定", {
             "ResourceArn": runtime_arn, "Policy": sub(dump(guard), RuntimeArn=runtime_arn,
-                                                    InvokerArn=att("InvokeRole"), WorkerArn=att("JobWorkerRole")),
+                                                    InvokerArn=att("InvokeRole"), WorkerArn=att("JobWorkerRole"),
+                                                    BridgeArn=att("ResponseBridgeRole")),
         })
         add(base + "RuntimeLog", "Custom::RuntimeLogRetention", "既定Runtimeログを180日に設定", {
             "ServiceToken": att("SetRuntimeRetention"), "ServiceTimeout": 60,
@@ -610,8 +614,8 @@ def stack(cfg):
     }, depends=ready)
 
     rest = "ResponseApi"
-    function("ResponseBridge", "response_stream.handler", "JSONとSSEを返すREST API用Lambda", [
-        statement("lambda:InvokeFunction", att("Invoke")),
+    function("ResponseBridge", "response_stream.handler", "JSONとAG-UI SSEを返すREST API用Lambda", [
+        statement("lambda:InvokeFunction", att("Invoke")), invoke_access,
     ], {"INVOKE_FUNCTION": ref("Invoke")}, timeout=INVOKE_TIMEOUT + 2, runtime="nodejs22.x")
     lambda_uri = "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/"
     auth_uri = sub(lambda_uri + "2015-03-31/functions/${Fn}/invocations", Fn=att("Authorizer"))

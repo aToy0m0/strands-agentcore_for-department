@@ -4,7 +4,7 @@
 
 業務システムから依頼を受け付け、許可された部署の Amazon Bedrock AgentCore Runtime で処理するための構成です。初期構成は営業部・サポート部・システム部を対象にします。
 
-部署 REST APIは、Lambdaオーソライザーでシステム別キーを認証します。同じPOSTで同期JSON、SSE、非同期ジョブを選べます。ジョブの状態と結果は同じ接続先のGETで取得します。部署ごとに Runtime と実行ロールを分け、既存の Amazon S3 と Amazon Bedrock Knowledge Bases を参照します。ツールは共有の AgentCore Gateway を経由します。Runtime は Python 3.14 の CodeZip として配布します。
+部署 REST APIは、Lambdaオーソライザーでシステム別キーを認証します。同じPOSTで同期JSON、AG-UI SSE、非同期ジョブを選べます。ジョブの状態・結果・進捗イベントは同じ接続先のGETで取得します。部署ごとに Runtime と実行ロールを分け、既存の Amazon S3 と Amazon Bedrock Knowledge Bases を参照します。ツールは共有の AgentCore Gateway を経由します。Runtime は Python 3.14 の CodeZip として配布します。
 
 Runtime は会話履歴を DynamoDB に保存し、同じ会話 ID で呼び出されたときに読み込みます。各ターンは保存から 7 日で参照対象外になり、DynamoDB TTL が期限切れの項目を自動削除します。
 

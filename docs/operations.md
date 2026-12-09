@@ -23,7 +23,7 @@ $next | Select-Object requestId, conversationId
 
 外部プロバイダを有効にした場合は、合成データで `provider` を省略した呼び出しと、有効にしたプロバイダを明示した呼び出しをそれぞれ確認します。プロバイダの変更時は新規会話にします。未設定の部署では `403 PROVIDER_NOT_ENABLED` を確認します。 [API仕様](invoke-api.md)
 
-`ResponseApiUrl` に同じキーで接続し、`sync` のJSON、`stream` の `started` と終端イベント、`async` の `202` とGETによる最終結果を確認します。SSEの確認ではレスポンスを逐次読み込み、最終回答の前に `started` が届くことを確認します。非同期では同じ冪等キーでの再送、異なる本文での `409`、別接続元・別許可部署での結果非公開も確認します。
+`ResponseApiUrl` に同じキーで接続し、`sync` のJSON、`stream` のAG-UI SSE、`async` の `202` とGETによる最終結果を確認します。SSEでは `RUN_STARTED` に続く回答差分を逐次読み込み、`RUN_FINISHED` または `RUN_ERROR` で終わることを確認します。非同期では `includeEvents=true` の再読、同じ冪等キーでの再送、異なる本文での `409`、別接続元・別許可部署での結果やイベントの取得拒否を確認します。
 
 非同期の滞留は `JobWorker` のLambdaエラー・スロットリング・イテレータ経過時間と、照会の `JOB_START_DEADLINE` を確認します。`JOB_OUTCOME_UNKNOWN` は `invocationId` でワーカーとRuntimeの推論・履歴保存ログを照合します。実行権取得済みのジョブを再実行すると費用や会話ターンが重複し得るため、状態が確定するまで新しい冪等キーで再受付しないでください。
 

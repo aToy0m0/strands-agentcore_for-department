@@ -64,8 +64,13 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(self.base["JobWorker"]["Properties"]["ReservedConcurrentExecutions"], 2)
         self.assertEqual(self.base["Invoke"]["Properties"]["Environment"],
                          self.base["JobWorker"]["Properties"]["Environment"])
-        for name in ("ResponseBridge", "Authorizer"):
-            self.assertNotIn("bedrock-agentcore:InvokeAgentRuntime", json.dumps(self.base[name + "Role"]))
+        self.assertNotIn("bedrock-agentcore:InvokeAgentRuntime", json.dumps(self.base["AuthorizerRole"]))
+        bridge = self.base["ResponseBridgeRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        arns = [generate.att(name, "AgentRuntimeArn") for name, resource in self.base.items()
+                if resource["Type"] == "AWS::BedrockAgentCore::Runtime"]
+        self.assertIn(generate.statement("bedrock-agentcore:InvokeAgentRuntime", [
+            resource for arn in arns for resource in (arn, generate.sub("${RuntimeArn}/endpoint/DEFAULT", RuntimeArn=arn))
+        ]), bridge)
 
     def test_claude_profiles_grant_only_the_source_specific_foundation_models(self):
         us = ("us-east-1", "us-east-2", "us-west-2")
@@ -97,11 +102,12 @@ class TemplateTests(unittest.TestCase):
             runtime = resources["DepartmentSalesRuntime"]["Properties"]
             self.assertEqual(runtime["EnvironmentVariables"]["MODEL_ID"], profile)
             role = resources["DepartmentSalesRole"]["Properties"]["Policies"][0]["PolicyDocument"]
-            invokes = [entry for entry in role["Statement"] if entry.get("Action") == "bedrock:InvokeModel"]
+            actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+            invokes = [entry for entry in role["Statement"] if entry.get("Action") == actions]
             profile_arn = generate.arn("bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/" + profile)
             self.assertEqual(invokes, [
-                generate.statement("bedrock:InvokeModel", profile_arn),
-                generate.statement("bedrock:InvokeModel",
+                generate.statement(actions, profile_arn),
+                generate.statement(actions,
                                    [generate.arn(f"bedrock:{target}::foundation-model/{model}")
                                     for target in destinations],
                                    {"StringEquals": {"bedrock:InferenceProfileArn": profile_arn}}),
@@ -210,6 +216,7 @@ class TemplateTests(unittest.TestCase):
             self.assertEqual(history["Condition"]["Null"]["aws:AgentCoreRuntimeSourceSid"], "false")
             guard = self.base[base + "InvokeGuard"]["Properties"]["Policy"]["Fn::Sub"]
             self.assertEqual(guard[1]["InvokerArn"], {"Fn::GetAtt": ["InvokeRole", "Arn"]})
+            self.assertEqual(guard[1]["BridgeArn"], {"Fn::GetAtt": ["ResponseBridgeRole", "Arn"]})
             data = self.base[base + "Role"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
             resource = next(s["Resource"]["Fn::Sub"] for s in data if s.get("Action") == "bedrock:Retrieve")
             self.assertEqual(resource.split("/")[-1], self.config["departments"][dep]["kb"])

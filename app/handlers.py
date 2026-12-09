@@ -123,7 +123,8 @@ def invoke(event, context):
         if not isinstance(job_id, str) or not jobs.JOB_ID.fullmatch(job_id):
             return response(404, {"error": "JOB_NOT_FOUND"}, request_id)
         try:
-            return response(*jobs.lookup(department, system, job_id), request_id)
+            include_events = (event.get("queryStringParameters") or {}).get("includeEvents") == "true"
+            return response(*jobs.lookup(department, system, job_id, include_events=include_events), request_id)
         except (BotoCoreError, ClientError):
             LOG.warning("requestId=%s stage=job_lookup result=STORE_UNAVAILABLE", request_id)
             return response(503, {"error": "JOB_STORE_UNAVAILABLE"}, request_id)
@@ -151,10 +152,6 @@ def invoke(event, context):
         LOG.info("requestId=%s department=%s stage=input result=INVALID_REQUEST", request_id, department)
         return response(400, {"error": "INVALID_REQUEST"}, request_id)
 
-    if event.get("streamPreflight") is True:
-        if mode == "stream":
-            return response(204, {}, request_id)
-        return response(400, {"error": "INVALID_REQUEST"}, request_id)
     if mode == "async":
         key = header_value(event, "idempotency-key")
         key_present = any(name.lower() == "idempotency-key"
@@ -177,21 +174,35 @@ def invoke(event, context):
         budget = min(budget, deadline - now)
     if budget < 4:
         return response(504, {"error": "INVOCATION_DEADLINE"}, request_id)
+    if mode == "stream":
+        thread_id, envelope = runtime_request(department, system, request_id, payload["prompt"],
+                                              now + budget, payload.get("conversationId"), provider)
+        return {**response(200, {}, request_id),
+                "streamInvocation": {"threadId": thread_id, "arn": runtimes[department], "payload": envelope}}
     return response(*run_request(department, system, runtimes[department], request_id, payload["prompt"],
                                  now + budget, payload.get("conversationId"), provider), request_id)
 
 
-def run_request(department, system, arn, request_id, prompt, deadline, conversation, provider):
+def runtime_request(department, system, request_id, prompt, deadline, conversation, provider):
     new = conversation is None
     conversation = uuid.uuid4().hex if new else conversation
     identity = [department, system, conversation]
     if provider != "bedrock":
         identity.append(provider)
     session = hashlib.sha256(canonical(identity)).hexdigest()
+    payload = {"prompt": prompt, "deadline": deadline, "requestId": request_id,
+               "historySession": session, "newConversation": new}
+    if provider != "bedrock":
+        payload["provider"] = provider
+    return conversation, payload
+
+
+def run_request(department, system, arn, request_id, prompt, deadline, conversation, provider):
+    conversation, payload = runtime_request(department, system, request_id, prompt, deadline, conversation, provider)
     LOG.info("requestId=%s department=%s stage=invoke sessionId=%s result=START",
-             request_id, department, session)
+             request_id, department, payload["historySession"])
     try:
-        answer = invoke_runtime(arn, session, request_id, prompt, deadline, new, provider)
+        answer = invoke_runtime(arn, payload)
     except (ConnectTimeoutError, ReadTimeoutError, TimeoutError):
         status, outcome = 504, {"error": "RUNTIME_TIMEOUT"}
     except ClientError as exc:
@@ -218,18 +229,15 @@ def run_job(event, context):
     return jobs.run(event, context, run_request)
 
 
-def invoke_runtime(arn, session, request_id, prompt, deadline, new, provider="bedrock"):
+def invoke_runtime(arn, payload):
+    deadline = payload["deadline"]
     remaining = deadline - int(time.time())
     if remaining < 4:
         raise TimeoutError("deadline before invocation")
     runtime = boto3.client("bedrock-agentcore", config=Config(
         connect_timeout=2, read_timeout=remaining - 2, retries={"total_max_attempts": 1}))
-    payload = {"prompt": prompt, "deadline": deadline, "requestId": request_id,
-               "historySession": session, "newConversation": new}
-    if provider != "bedrock":
-        payload["provider"] = provider
     answer = runtime.invoke_agent_runtime(
-        agentRuntimeArn=arn, qualifier="DEFAULT", runtimeSessionId=session,
+        agentRuntimeArn=arn, qualifier="DEFAULT", runtimeSessionId=payload["historySession"],
         payload=canonical(payload),
         contentType="application/json", accept="application/json")
     stream = answer["response"]

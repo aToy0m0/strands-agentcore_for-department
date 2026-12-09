@@ -17,16 +17,52 @@ from .call_limits import (
 from .contracts import DEPARTMENT
 
 LOG = logging.getLogger(__name__)
+REASONING_MARKERS = tuple(tag for name in ("reasoning", "think", "thinking") for tag in (f"<{name}>", f"</{name}>"))
+REASONING_TAG = re.compile("|".join(REASONING_MARKERS), re.IGNORECASE)
+TAG_PREFIXES = frozenset(
+    tag[:size] for tag in REASONING_MARKERS for size in range(1, len(tag))
+)
 
 # SDK diagnostics can include assistant messages and tool output. Application logs use stage and request IDs.
 logging.getLogger("strands").setLevel(logging.CRITICAL + 1)
 
 
+class AnswerText:
+    """Suppress reasoning markers delivered within provider text deltas."""
+
+    def __init__(self):
+        self.pending = ""
+        self.open_tags = []
+
+    def push(self, delta):
+        data = self.pending + delta
+        start = 0
+        visible = []
+        for match in REASONING_TAG.finditer(data):
+            if not self.open_tags:
+                visible.append(data[start:match.start()])
+            marker = match[0][1:-1].lower()
+            if not marker.startswith("/"):
+                self.open_tags.append(marker)
+            elif self.open_tags and self.open_tags[-1] == marker[1:]:
+                self.open_tags.pop()
+            start = match.end()
+        tail = data[start:]
+        last_tag = tail.rfind("<")
+        self.pending = tail[last_tag:] if last_tag >= 0 and tail[last_tag:].lower() in TAG_PREFIXES else ""
+        if not self.open_tags:
+            visible.append(tail[:len(tail) - len(self.pending)])
+        return "".join(visible)
+
+    def finish(self):
+        return "" if self.open_tags else self.pending
+
+
 @asynccontextmanager
-async def model_adapter(provider, model_id, max_tokens, session, api_key, bedrock_config):
+async def model_adapter(provider, model_id, max_tokens, session, api_key, bedrock_config, *, streaming=False):
     if provider == "bedrock":
         yield BedrockModel(boto_session=session, boto_client_config=bedrock_config(),
-                           model_id=model_id, max_tokens=max_tokens, streaming=False,
+                           model_id=model_id, max_tokens=max_tokens, streaming=streaming,
                            use_native_token_count=False)
         return
     if provider == "anthropic":
@@ -60,7 +96,8 @@ async def model_adapter(provider, model_id, max_tokens, session, api_key, bedroc
 class RequestModel(Model):
     """Apply the same deadline, budget and call-limit checks to every inference round."""
 
-    def __init__(self, model_id, adapter, timeout, before_call, after_call, observe, report_timeout=None):
+    def __init__(self, model_id, adapter, timeout, before_call, after_call, observe, report_timeout=None, *,
+                 on_text=None):
         self.config = {"model_id": model_id}
         self.adapter = adapter
         self.timeout = timeout
@@ -68,6 +105,7 @@ class RequestModel(Model):
         self.before_call = before_call
         self.after_call = after_call
         self.observe = observe
+        self.on_text = on_text
         self.budget = CallBudget()
         self.report_calls = 0
         self.calls = 0
@@ -90,18 +128,36 @@ class RequestModel(Model):
         async for event in self.invoke(self.timeout, messages, tool_specs, system, **options):
             yield event
 
-    async def invoke(self, timeout, *args, **kwargs):
+    async def invoke(self, timeout, *args, stream_text=True, **kwargs):
         self.before_call()
         usage = None
+        text = AnswerText() if self.on_text is not None and stream_text else None
+        had_text = False
+        next_block = False
         with self.observe("model"):
             async with asyncio.timeout(timeout()), self.adapter(self.config["max_tokens"]) as model:
                 async with aclosing(model.stream(*args, **kwargs)) as events:
                     async for event in events:
                         if "usage" in event.get("metadata", {}):
                             usage = event["metadata"]["usage"]
+                        if text is not None:
+                            delta = event.get("contentBlockDelta", {}).get("delta", {})
+                            if set(delta) == {"text"} and delta["text"]:
+                                visible = text.push(("\n" if next_block else "") + delta["text"])
+                                if visible:
+                                    self.on_text(visible)
+                                    had_text = True
+                                next_block = False
+                            elif had_text and "contentBlockStop" in event:
+                                next_block = True
                         yield event
+        if text is not None and (tail := text.finish()):
+            self.on_text(tail)
+            had_text = True
         self.after_call(self.calls, usage)
         self.calls += 1
+        if had_text:
+            self.on_text(None)
 
     async def report_text(self, messages):
         """Use the single accounted report slot. No tool specifications are sent."""
@@ -112,13 +168,15 @@ class RequestModel(Model):
                   f"{REPORT_MODEL_CALLS - self.report_calls - 1} remaining after this call.")
         self.report_calls += 1
         parts, stop, requested_tool = [], None, False
-        async for event in self.invoke(self.report_timeout, messages, None, system,
+        # The report is validated as a whole and streamed later together with its header.
+        async for event in self.invoke(self.report_timeout, messages, None, system, stream_text=False,
                                        system_prompt_content=[{"text": system}]):
             # Consume usage metadata before discarding invalid output.
             requested_tool |= "toolUse" in event.get("contentBlockStart", {}).get("start", {})
             parts.append(event.get("contentBlockDelta", {}).get("delta", {}).get("text", ""))
             stop = event.get("messageStop", {}).get("stopReason", stop)
-        text = "".join(parts).strip()
+        visible = AnswerText()
+        text = (visible.push("".join(parts)) + visible.finish()).strip()
         if requested_tool or stop not in {"end_turn", "max_tokens", "stop_sequence"} or not text:
             raise ValueError("invalid report output")
         return text
@@ -197,7 +255,9 @@ def run_agent(department, model, messages, catalog, execute, prompt):
         return limit_report(model, prompt, model.budget.stop_reason, boundary.results)
     if result.stop_reason not in {"end_turn", "max_tokens", "stop_sequence"}:
         raise ValueError("invalid model stop reason")
-    answer = "\n".join(block["text"] for block in result.message["content"] if "text" in block)
+    text = AnswerText()
+    answer = text.push("\n".join(block["text"] for block in result.message["content"] if "text" in block))
+    answer += text.finish()
     if not answer.strip():
         raise ValueError("missing model output")
     return {"answer": answer}
@@ -212,4 +272,9 @@ def limit_report(model, prompt, reason, results):
         body, source = fallback_body(), "fallback"
         LOG.info("stage=limit_report result=FALLBACK error=%s", type(exc).__name__)
     LOG.info("stage=limit_report reason=%s source=%s confirmed=%d", reason, source, len(results))
-    return {"answer": f"{header}\n\n{body}", "incomplete": {"reason": reason}}
+    answer = f"{header}\n\n{body}"
+    if model.on_text is not None:
+        # Streaming clients receive the same report as one complete text message.
+        model.on_text(answer)
+        model.on_text(None)
+    return {"answer": answer, "incomplete": {"reason": reason}}

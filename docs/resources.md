@@ -44,10 +44,10 @@
 | `ResponseApiDeploymenta80c2a1645ac` | `AWS::ApiGateway::Deployment` | REST API定義のデプロイメント | 作成。増設でも共有。削除対象 |
 | `ResponseApiStage` | `AWS::ApiGateway::Stage` | REST API公開ステージ | 作成。増設で設定・参照を更新。削除対象 |
 | `ResponseAuthorizerPermission` | `AWS::Lambda::Permission` | 指定APIからのLambda起動 | 作成。増設でも共有。削除対象 |
-| `ResponseBridge` | `AWS::Lambda::Function` | JSONとSSEを返すREST API用Lambda | 作成。増設でも共有。削除対象 |
+| `ResponseBridge` | `AWS::Lambda::Function` | JSONを中継し、stream時は認可済みのRuntimeからAG-UI SSEを配信 | 作成。増設でも共有。削除対象 |
 | `ResponseBridgeLog` | `AWS::Logs::LogGroup` | 180日の運用ログ | 作成。増設でも共有。削除対象 |
 | `ResponseBridgeRestPermission` | `AWS::Lambda::Permission` | 指定APIからのLambda起動 | 作成。増設でも共有。削除対象 |
-| `ResponseBridgeRole` | `AWS::IAM::Role` | 専用の実行権限 | 作成。増設でも共有。削除対象 |
+| `ResponseBridgeRole` | `AWS::IAM::Role` | 呼び出しLambdaと構成済みRuntimeのDEFAULTを起動 | 作成。増設でも共有。削除対象 |
 | `RuntimeLogCleanup` | `Custom::RuntimeLogRetention` | Runtime削除後に当該スタックの既定ログを削除 | 作成。増設でも共有。削除対象 |
 | `SetRuntimeRetention` | `AWS::Lambda::Function` | Runtime既定ログの保持期間を設定 | 作成。増設でも共有。削除対象 |
 | `SetRuntimeRetentionLog` | `AWS::Logs::LogGroup` | 180日の運用ログ | 作成。増設でも共有。削除対象 |

@@ -1,4 +1,7 @@
+import http.client
 import json
+import os
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -14,6 +17,22 @@ KBS = ["EXAMPLE001", "EXAMPLE002", "EXAMPLE003", "EXAMPLE004", "EXAMPLE005", "EX
 def tool_turn(*names):
     content = [{"toolUse": {"toolUseId": name, "name": name, "input": {}}} for name in names]
     return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": content}}}
+
+
+def stream_turn(*blocks, stop):
+    """Bedrock ConverseStream events for text and tool-use blocks."""
+    events = [{"messageStart": {"role": "assistant"}}]
+    for index, block in enumerate(blocks):
+        if "text" in block:
+            events.append({"contentBlockDelta": {"contentBlockIndex": index, "delta": {"text": block["text"]}}})
+        else:
+            name = block["tool"]
+            events.append({"contentBlockStart": {"contentBlockIndex": index, "start": {
+                "toolUse": {"toolUseId": name, "name": name}}}})
+            events.append({"contentBlockDelta": {"contentBlockIndex": index, "delta": {"toolUse": {"input": "{}"}}}})
+        events.append({"contentBlockStop": {"contentBlockIndex": index}})
+    events.append({"messageStop": {"stopReason": stop}})
+    return {"stream": iter(events)}
 
 
 def text_turn(text):
@@ -138,6 +157,51 @@ class CallLimitTests(unittest.TestCase):
                          ["request-id", "request-id:1", "request-id:2", "request-id:3"])
         self.assertEqual(record.call_args.args[7], usage)
 
+    def test_http_stream_sends_the_limit_report_as_text_then_marks_the_run_incomplete(self):
+        self.bedrock.converse_stream.side_effect = [
+            stream_turn({"text": "調べます"}, {"tool": "search_kb_1"}, stop="tool_use"),
+            stream_turn({"tool": "search_kb_2"}, stop="tool_use"),
+            stream_turn({"text": "途中<thinking>private</thinking>経過"}, stop="end_turn"),
+        ]
+        with (patch.object(call_limits, "MAX_MODEL_CALLS", 2),
+              runtime.ThreadingHTTPServer(("127.0.0.1", 0), runtime.Handler) as server,
+              patch.dict(os.environ, self.cfg)):
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                connection.request("POST", "/invocations", json.dumps(self.call),
+                                   {"Accept": "text/event-stream", "Content-Type": "application/json"})
+                response = connection.getresponse()
+                frames = [json.loads(line.removeprefix(b"data: ")) for line in response.read().splitlines() if line]
+            finally:
+                connection.close()
+                server.shutdown()
+                thread.join()
+        answer = self.committed_answer()
+        self.assertTrue(answer.startswith("元の依頼は完了していません。モデル呼び出しの上限"))
+        self.assertTrue(answer.endswith("途中経過"))
+        # The report is one complete message; no fragment of the unvalidated report is streamed first.
+        self.assertEqual(frames, [{"delta": "調べます"}, {"end": True}, {"delta": answer}, {"end": True},
+                                  {"incomplete": {"reason": "MODEL_CALL_LIMIT"}}, {"ok": True}])
+        self.assertEqual(self.kb.retrieve.call_count, 1)
+        self.bedrock.converse.assert_not_called()
+
+    def test_streaming_report_that_requests_a_tool_never_leaks_its_text(self):
+        on_text = Mock()
+        self.bedrock.converse_stream.side_effect = [
+            stream_turn({"tool": "search_kb_1"}, stop="tool_use"),
+            stream_turn({"tool": "search_kb_2"}, stop="tool_use"),
+            stream_turn({"text": "unvalidated draft"}, {"tool": "search_kb_3"}, stop="tool_use"),
+        ]
+        with patch.object(call_limits, "MAX_MODEL_CALLS", 2):
+            result = runtime.run(self.call, self.cfg, on_text=on_text)
+        self.assertEqual(result["result"]["incomplete"], {"reason": "MODEL_CALL_LIMIT"})
+        self.assertIn(call_limits.fallback_body(), result["result"]["answer"])
+        self.assertEqual([call.args[0] for call in on_text.call_args_list], [result["result"]["answer"], None])
+        self.assertNotIn("unvalidated", result["result"]["answer"])
+        self.assertEqual(self.kb.retrieve.call_count, 1)
+
 
 class ReportHeaderTests(unittest.TestCase):
     def test_fallback_header_describes_each_result_without_its_content(self):
@@ -170,13 +234,18 @@ class IncompleteDeliveryTests(unittest.TestCase):
         self.sdk.invoke_agent_runtime.side_effect = lambda **_: runtime_response({"ok": True, "result": report})
         sync = handlers.invoke(event({"prompt": "test"}), self.context)
         self.assertEqual((sync["statusCode"], json.loads(sync["body"])["result"]), (200, report))
+        # AG-UI streams go from the bridge to the Runtime; see the HTTP stream test and response_stream.test.cjs.
         stream = event({"prompt": "test", "responseMode": "stream"})
         stream["streamDeadline"] = self.now + 23
-        self.assertEqual(json.loads(handlers.invoke(stream, self.context)["body"])["result"], report)
+        self.assertIn("streamInvocation", handlers.invoke(stream, self.context))
         job_id = self.submit()[1]["jobId"]
         handlers.run_job(self.delivery(), self.context)
-        polled = self.poll(job_id)[1]
+        polled = self.poll(job_id, include_events=True)[1]
         self.assertEqual((polled["state"], polled["result"]), ("incomplete", report))
+        events = [item["event"] for item in polled["events"]]
+        self.assertEqual([item["type"] for item in events], ["RUN_STARTED", "CUSTOM", "CUSTOM", "RUN_FINISHED"])
+        self.assertEqual(events[-1], {"type": "RUN_FINISHED", "threadId": job_id, "runId": polled["invocationId"],
+                                      "result": {"incomplete": {"reason": "TOOL_CALL_LIMIT"}}})
 
     def test_unknown_incomplete_reason_is_rejected(self):
         self.sdk.invoke_agent_runtime.side_effect = lambda **_: runtime_response(

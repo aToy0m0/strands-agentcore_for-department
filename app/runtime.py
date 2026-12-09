@@ -157,7 +157,7 @@ def read_mcp_events(stream, rpc_id, deadline):
     raise ValueError("missing MCP result event")
 
 
-def run(payload, config=os.environ):
+def run(payload, config=os.environ, *, on_text=None):
     try:
         required = {"prompt", "deadline", "requestId", "historySession", "newConversation"}
         if (type(payload) is not dict or not required <= set(payload) <= required | {"provider"}
@@ -251,9 +251,10 @@ def run(payload, config=os.environ):
         model = RequestModel(
             model_id, lambda token_limit: model_adapter(
                 provider, model_id, token_limit, session, api_key, lambda: client_config(deadline, 12),
+                streaming=on_text is not None,
             ),
             lambda: timeout(deadline, 12), before_model, after_model, observe,
-            report_timeout=lambda: timeout(deadline - REPORT_COMMIT_RESERVE, 8),
+            report_timeout=lambda: timeout(deadline - REPORT_COMMIT_RESERVE, 8), on_text=on_text,
         )
         result = run_agent(department, model, messages, tool_catalog(config), execute, prompt)
         answer = result["answer"]
@@ -319,7 +320,30 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, RecursionError):
             self.send_json(200, {"ok": False, "error": "INVALID_REQUEST"})
             return
-        self.send_json(200, run(payload))
+        if self.headers.get("Accept") != "text/event-stream":
+            self.send_json(200, run(payload))
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        # HTTP/1.0 uses connection close to delimit this response.
+        self.end_headers()
+        disconnected = False
+
+        def send(event):
+            nonlocal disconnected
+            if not disconnected:
+                try:
+                    self.wfile.write(b"data: " + canonical(event) + b"\n\n")
+                    self.wfile.flush()
+                except OSError:
+                    # Finish inference accounting and the history write after client disconnect.
+                    disconnected = True
+
+        result = run(payload, on_text=lambda text: send({"end": True} if text is None else {"delta": text}))
+        if result["ok"] and "incomplete" in result["result"]:
+            send({"incomplete": result["result"]["incomplete"]})
+        send({"ok": True} if result["ok"] else {"error": result["error"]})
 
 
 def main():

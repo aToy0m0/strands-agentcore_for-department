@@ -116,24 +116,32 @@ class ApiTests(unittest.TestCase):
             implicit = handlers.invoke(event(conv), self.context)
             explicit = handlers.invoke(event({**conv, "provider": "bedrock", "responseMode": "sync"}), self.context)
             stream = event({**conv, "responseMode": "stream"})
-            self.assertEqual(handlers.invoke({**stream, "streamPreflight": True}, self.context)["statusCode"], 204)
+            self.assertEqual(handlers.invoke(stream, self.context)["statusCode"], 400)
             streamed = handlers.invoke({**stream, "streamDeadline": 33}, self.context)
+            invalid = handlers.invoke({**event({**conv, "responseMode": "stream"}, dep="support"),
+                                       "streamDeadline": 33}, self.context)
+            self.assertEqual(invalid["statusCode"], 403)
+            self.assertNotIn("streamInvocation", invalid)
             for provider in ("anthropic", "gemini", "openai"):
                 handlers.invoke(event({**conv, "provider": provider}), self.context)
             self.assertEqual(handlers.invoke(event({**conv, "provider": "other"}), self.context)["statusCode"], 400)
             for invalid in (None, "chat", "task", "", [], {}):
                 self.assertEqual(handlers.invoke(event({**conv, "responseMode": invalid}), self.context)["statusCode"], 400)
         self.assertEqual(implicit, explicit)
-        self.assertEqual(implicit, streamed)
+        self.assertEqual(streamed["statusCode"], 200)
+        plan = streamed["streamInvocation"]
+        self.assertEqual(plan["threadId"], conv["conversationId"])
+        self.assertEqual(plan["arn"], "arn:sales")
+        self.assertNotIn("hello", streamed["body"])
         self.assertEqual(json.loads(implicit["body"])["result"], {"answer": "complete"})
         calls = [call.kwargs for call in sdk.invoke_agent_runtime.call_args_list]
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(len(calls), 5)
         self.assertEqual(calls[0], calls[1])
-        self.assertEqual(calls[0], calls[2])
+        self.assertEqual(json.loads(calls[0]["payload"]), plan["payload"])
         self.assertEqual({call["agentRuntimeArn"] for call in calls}, {"arn:sales"})
         self.assertEqual(len({call["runtimeSessionId"] for call in calls}), 4)
         self.assertEqual([json.loads(call["payload"]).get("provider") for call in calls],
-                         [None, None, None, "anthropic", "gemini", "openai"])
+                         [None, None, "anthropic", "gemini", "openai"])
         self.assertTrue(all("responseMode" not in json.loads(call["payload"]) for call in calls))
 
     def test_rest_authorizer_policy_uses_same_key_validation_on_job_route(self):
