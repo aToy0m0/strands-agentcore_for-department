@@ -11,12 +11,14 @@
 | 入口 | POST /v1/departments/{departmentId}/invoke。JSONは prompt と任意の conversationId、provider、responseMode。入力上限32 KiB、Runtime応答上限128 KiB。GET /v1/departments/{departmentId}/jobs/{jobId} で状態と結果を取得する。 |
 | 認証 | REST APIのPOSTとGETは同じREQUEST authorizerを使う。キャッシュは0秒。X-Department-Keyの識別子で KEY# 行を強整合読み取りし、無作為な32バイト秘密のSHA-256、失効、期限、システム・部署を検査する。 |
 | 認可 | 呼び出しLambdaがAPI Gatewayの検証済みコンテキストから systemId と部署スコープを取り出し、パスの部署を許可表・固定Runtime ARN表と照合する。本文は `provider` でプロバイダを選択できる。認証主体、Runtime ARN、モデルID、KB、RuntimeセッションIDは設定と認可情報で決める。 |
-| 起動 | SDKのRuntime起動は1試行。Runtime本体とDEFAULTエンドポイントを明示したIAM権限を呼び出しLambdaとジョブワーカーに付与し、Runtimeのリソースポリシーで他の主体を拒否する。 |
-| 応答 | `sync` は従来の200 JSON、`stream` は開始と終端をSSEで送信、`async` は永続化後に202とジョブIDを返す。 [応答とエラーの契約](docs/invoke-api.md) |
+| 起動 | SDKのRuntime起動は1試行。Runtime本体とDEFAULTエンドポイントを明示したIAM権限を呼び出しLambda、REST応答ブリッジ、ジョブワーカーに付与する。Runtimeのリソースポリシーも同じ3ロールに限定する。 |
+| 応答 | `sync` は200 JSON、`stream` はAG-UIのライフサイクルとテキスト差分をSSEで送信、`async` は永続化後に202とジョブIDを返す。 [応答とエラーの契約](docs/invoke-api.md) |
 
-API統合の上限は30秒、呼び出しLambdaは28秒、Runtimeへ渡す処理予算は全方式で最大23秒。REST APIのPOSTにはストリーミング統合を使い、Node.jsの `ResponseBridge` が同じ呼び出しLambdaに処理を委譲する。SSEは事前検証後に開始イベントを送り、Runtimeの最終JSONから終端イベントを作る。クライアント切断時もRuntimeや履歴書き込みが完了する場合がある。 [API Gatewayのストリーミング制約](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html) [Lambdaストリーミング統合](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode-lambda.html)
+API統合の上限は30秒、呼び出しLambdaは28秒、Runtimeへ渡す処理予算は全方式で最大23秒。REST APIのPOSTはNode.jsの `ResponseBridge` に接続する。呼び出しLambdaが部署認可と入力検証を行い、同期・非同期では従来どおりJSONを返す。SSEでは認可済みのRuntime起動情報をブリッジへ返す。ブリッジは同じ部署Runtimeを起動し、テキスト差分と実行結果をAG-UIに変換する。Bedrockではストリーム時に `ConverseStream` を使う。クライアント切断後にRuntime処理や履歴書き込みが完了する場合がある。 [AgentCoreのHTTP契約](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-http-protocol-contract.html) [Lambdaストリーミング統合](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode-lambda.html)
 
 非同期は `Jobs` への条件付き登録を受付とし、DynamoDB Streamsでキーだけを配送する。ワーカーは期限内の `queued` 行を条件付き更新で1回だけ取得し、台帳から入力を除いてからRuntimeを起動する。配送を再試行しても取得済みのジョブは再起動しない。Runtimeへの送信後にワーカーが止まった場合は期限後に結果不明を返す。ジョブ行はシステム・部署の組で分離し、24時間後は物理削除前でもAPIから取得できない。ワーカーは専用ロールと予約同時実行数2を持つ。Runtimeと予算は同期・SSEとも共有する。 [DynamoDB StreamsとLambda](https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-eventsourcemapping.html)
+
+ジョブの進捗イベントは同じジョブ行から再現する。イベント照会は既存の認可、強整合読み取りとTTLを共有する。外部へ公開するストリームのデータは実行ID、メッセージID、モデルの表向きの回答テキスト、固定のエラーコードに限定する。
 
 キーの生値・ヘッダー、プロンプト、履歴、回答、KMS証明をログ出力しない。起動LambdaとRuntimeは同じ要求IDと部署、段階、結果分類を記録する。起動ログには原因調査用のサーバー導出セッションIDも記録する。Lambdaと追加MCPターゲット用APIのロググループはCloudFormationで180日。Runtimeの既定グループはサービスが作成する場合があるため、専用Lambdaが作成済み競合を許容しながら180日に設定する。REST APIのアクセスログと稼働通知の設定は利用環境に委ねる。[既定Runtimeロググループ](https://docs.aws.amazon.com/cdk/api/v2/python/aws_cdk.aws_bedrockagentcore/IBedrockAgentRuntime.html)
 
@@ -46,7 +48,9 @@ IAMは対象プレフィックスの ListBucket と配下の GetObject を許可
 
 ## 部署別プロンプトとツール選択
 
-Runtimeは信頼済みの部署IDで `agents/<部署ID>.py` の `create_agent()` を選び、部署別プロンプトと許可済みツールを持つStrands Agentを作る。Strandsのエージェンティックループが質問・会話履歴から回答と必要なツールを選ぶ。`provider` を省略するとBedrock Converseを使う。外部プロバイダを選ぶ場合は部署設定のモデルを使い、V2セッション認証で該当する既存Secrets Managerシークレットだけを読む。認証情報と会話履歴をプロバイダ間で分離する。Lambdaが `responseMode` を解釈し、全方式でRuntime設定、履歴、ループを共有する。すべてのモデル呼び出しの前後にタイムアウトと、設定済みの場合は費用計上を適用する。資料・ツールの許可はデプロイ設定とIAMで決める。モデルが回答した場合はそのまま履歴を保存する。モデルがツールを選んだ場合だけ、許可済みのKB、固定のS3ファイル、またはGatewayターゲットを呼び出す。KB検索は元の質問を使い、モデルからリソースID・パス・任意の引数は受け取らない。ツール結果を次のモデル呼び出しに渡し、2ラウンド・合計5操作・既存の同期期限の範囲で回答を得る。上限超過や不正なツール要求はエラーにする。[Amazon Novaのツール結果形式](https://docs.aws.amazon.com/nova/latest/userguide/tool-use-results.html)
+Runtimeは信頼済みの部署IDで `agents/<部署ID>.py` の `create_agent()` を選び、部署別プロンプトと許可済みツールを持つStrands Agentを作る。Strandsのエージェンティックループが質問・会話履歴から回答と必要なツールを選ぶ。`provider` を省略するとBedrock Converseを使う。外部プロバイダを選ぶ場合は部署設定のモデルを使い、V2セッション認証で該当する既存Secrets Managerシークレットだけを読む。認証情報と会話履歴をプロバイダ間で分離する。Lambdaが `responseMode` を解釈し、全方式でRuntime設定、履歴、ループを共有する。すべてのモデル呼び出しの前後にタイムアウトと、設定済みの場合は費用計上を適用する。資料・ツールの許可はデプロイ設定とIAMで決める。モデルが回答した場合はそのまま履歴を保存する。モデルがツールを選んだ場合だけ、許可済みのKB、固定のS3ファイル、またはGatewayターゲットを呼び出す。KB検索は元の質問を使い、モデルからリソースID・パス・任意の引数は受け取らない。ツール結果を次のモデル呼び出しに渡し、モデル3回・ツール2ラウンド・合計5操作・既存の同期期限の範囲で回答を得る。各モデル呼び出しの直前に、実測の使用回数・上限・残り回数をシステムプロンプトに付け、残りが減るほど得られた根拠で結論をまとめるよう促す。上限はRuntimeが強制する。上限を超える要求で本処理が止まったら、ツールを渡さない独立した報告呼び出しを1回だけ行い、元の依頼、停止理由、成功したツール結果だけから途中経過をまとめる。この報告枠は通常ループの上限とは別に明示し、費用計上と期限の対象にする。報告生成に失敗した場合は定型文で停止理由と、成功したツール操作ごとの取得状況を返す。応答は `result.incomplete` で未完了を示し、報告を会話のターンとして保存する。AG-UIのSSEでは検証済みの報告全体を1つのテキストメッセージで送り、`RUN_FINISHED` の `result.incomplete` で未完了を示す。非同期ジョブの再読イベントも同じ形で終端する。不正なツール要求はエラーにする。[Amazon Novaのツール結果形式](https://docs.aws.amazon.com/nova/latest/userguide/tool-use-results.html)
+
+同じエージェントループで報告すると、過去の会話と今回の途中結果を引き継げる。モデル上限に達しても報告できるようにするには、通常の推論枠の一部を報告用に予約するか、停止後の報告枠を追加し、その呼び出しからツールを外す必要がある。この実装では、元の依頼と今回の成功結果だけを同じ認可済みのプロバイダに送る。報告枠は最大1回で、月次費用上限を確認してから呼び出し、使用量が返れば出力を破棄する場合も計上する。報告を作れない場合は、停止理由と、成功した操作ごとに取得した抜粋の件数、資料の文字数、所属部署の確認を定型文で返す。
 
 ## 共有Gatewayのツール認可
 

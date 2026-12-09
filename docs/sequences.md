@@ -36,13 +36,28 @@ sequenceDiagram
             I-->>B: 最終JSON
             B-->>C: JSON（API Gateway経由）
         else stream
-            I-->>B: 事前検証成功
-            B-->>C: started（API Gateway経由のSSE）
-            B->>I: 残り時間内で実行
-            I->>R: 同じ対象部署のDEFAULTを起動
-            R-->>I: 最終結果
-            I-->>B: 結果またはエラー
-            B-->>C: result／invocation_error（SSE）
+            I-->>B: 部署ARN・会話ID・スコープ済み実行情報
+            B-->>C: RUN_STARTED（API Gateway経由のSSE）
+            B->>R: 同じ対象部署のDEFAULTを起動、Accept text/event-stream
+            loop テキストを生成したモデルラウンド
+                R-->>B: 最初の回答差分
+                B-->>C: TEXT_MESSAGE_START
+                loop 回答差分が届くたび
+                    B-->>C: TEXT_MESSAGE_CONTENT
+                    R-->>B: 次の回答差分またはラウンド終了
+                end
+                B-->>C: TEXT_MESSAGE_END
+            end
+            alt 履歴の保存まで成功
+                R-->>B: 成功終端
+                B-->>C: RUN_FINISHED
+            else 呼び出し上限で停止し、途中経過の報告を保存
+                R-->>B: 報告全体を1メッセージ、未完了の理由、成功終端
+                B-->>C: 報告のTEXT_MESSAGE_START／CONTENT／END
+                B-->>C: RUN_FINISHED（result.incomplete付き）
+            else Runtimeエラー・タイムアウト・不正な応答
+                B-->>C: 開いているテキストを閉じてRUN_ERROR
+            end
         else async
             I->>J: システム・部署別キーで条件付き登録
             J-->>I: 保存済み
@@ -66,7 +81,7 @@ sequenceDiagram
                     A->>I: 認証済みの照会
                     I->>J: システム・部署別キーで強整合読み取り
                     J-->>I: 状態と保存済み結果
-                    I-->>C: 状態と結果（API Gateway経由）
+                    I-->>C: 状態・結果、指定時は再読可能な進捗イベント
                 end
             end
         end
@@ -75,7 +90,7 @@ sequenceDiagram
 
 ## Runtimeの起動と内部処理
 
-呼び出しLambdaとジョブワーカーは、同じ関数で対象部署の `DEFAULT` エンドポイントを同期で呼びます。新規会話では会話IDを採番し、部署ID、認証済み `systemId`、会話IDからRuntimeのセッションIDを導出します。外部プロバイダ指定時はプロバイダ名も導出に含めます。同じ会話のセッションが稼働中なら、その実行環境を再利用します。 [AWSのセッション仕様](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-sessions.html)
+呼び出しLambdaが新規会話IDを採番し、部署ID、認証済み `systemId`、会話IDからRuntimeのセッションIDを導出します。外部プロバイダ指定時はプロバイダ名も導出に含めます。この導出を3方式で共有し、稼働中の同じ会話は実行環境を再利用します。以下は同期呼び出しでの例です。非同期ワーカーも同じJSON契約でRuntimeを起動します。SSEでは同じエージェントループの回答差分をREST応答ブリッジへ逐次返します。 [AWSのセッション仕様](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-sessions.html)
 
 ```mermaid
 sequenceDiagram
@@ -166,12 +181,17 @@ sequenceDiagram
             end
         end
     end
-    A->>D: 質問と回答を1ターンとして保存（7日間）
+    opt 呼び出し上限を超える要求で停止
+        A->>M: 報告呼び出し1回（ツール定義なし。元の依頼・停止理由・成功したツール結果だけ）
+        M-->>A: 途中経過の報告、実測トークン数（費用計上は通常の呼び出しと同じ）
+        A->>A: 失敗・ツール要求・空の出力は定型文に切り替え、result.incompleteを付ける
+    end
+    A->>D: 質問と回答または報告を1ターンとして保存（7日間）
     D-->>A: 保存成功
     opt 部署のOTelが有効
         A-)W: イベント・トレース・メトリクスをバックグラウンド送信
     end
-    A-->>L: 回答を同期で返す
+    A-->>L: 回答または未完了の報告を同期で返す
     L-->>F: 最終回答、conversationId、requestId
     F-->>H: 応答方式に応じた結果
     H-->>C: 元のHTTPリクエストに応答
@@ -179,7 +199,7 @@ sequenceDiagram
 
 図の `alt` は条件分岐です。この図では、稼働中のセッションを再利用するか、新しく起動するかのどちらかに進みます。
 
-Strandsが最初のモデル呼び出しで最終回答を受け取った場合は、S3ファイル読み取り・KB検索・Gateway呼び出しを省略します。S3のマウント自体はセッションの初期化で行います。ツールが選ばれた場合はモデルが指定した順で実行し、結果を次のモデル呼び出しに渡します。図ではS3を先に示していますが、KB検索との順序に依存はありません。ツールは最大2ラウンド・合計5操作、Runtimeの処理予算は最大23秒です。上限超過・不正なツール要求・上流障害では会話に成功ターンを保存しません。 [Runtime実装](../app/runtime.py) [呼び出しLambda実装](../app/handlers.py)
+Strandsが最初のモデル呼び出しで最終回答を受け取った場合は、S3ファイル読み取り・KB検索・Gateway呼び出しを省略します。S3のマウント自体はセッションの初期化で行います。ツールが選ばれた場合はモデルが指定した順で実行し、結果を次のモデル呼び出しに渡します。図ではS3を先に示していますが、KB検索との順序に依存はありません。モデルは最大3回、ツールは最大2ラウンド・合計5操作、Runtimeの処理予算は最大23秒です。各モデル呼び出しには、その時点の使用回数と残り回数を渡します。呼び出し上限を超える要求があった場合は、ツールを実行せずに本処理を止め、ツールを持たない報告呼び出しを1回行います。報告は元の依頼、停止理由、成功したツール結果だけを入力にし、失敗した場合は定型文に切り替えます。報告を `result.incomplete` 付きの結果として保存・返却します。SSEでは報告を検証後に1つのテキストメッセージとして送り、`RUN_FINISHED` の `result.incomplete` で未完了を示します。不正なツール要求・上流障害では会話に成功ターンを保存しません。 [Runtime実装](../app/runtime.py) [呼び出しLambda実装](../app/handlers.py)
 
 ## Runtime内部のツール認可
 

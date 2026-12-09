@@ -67,7 +67,7 @@ def submit(department, system, payload, provider, idempotency_key):
     return 202, {"jobId": job_id}
 
 
-def lookup(department, system, job_id):
+def lookup(department, system, job_id, *, include_events=False):
     item = store().get_item(TableName=os.environ["JOB_TABLE"], ConsistentRead=True,
                             Key=attributes({"pk": f"JOB#{scope(department, system)}#{job_id}"})).get("Item")
     if not item:
@@ -78,7 +78,7 @@ def lookup(department, system, job_id):
         return 404, {"error": "JOB_NOT_FOUND"}
     state = row["state"]
     result = {"jobId": job_id, "state": state}
-    if state in ("succeeded", "failed"):
+    if state in ("succeeded", "incomplete", "failed"):
         result.update({"statusCode": int(row["statusCode"]), **strict_json(row["outcome"]),
                        "invocationId": row["invocationId"]})
     elif state == "queued" and row["startBy"] <= now:
@@ -86,7 +86,28 @@ def lookup(department, system, job_id):
     elif state == "running" and row["runUntil"] <= now:
         result.update(state="failed", error="JOB_OUTCOME_UNKNOWN", statusCode=502,
                       invocationId=row["invocationId"])
+    if include_events:
+        result["events"] = job_events(job_id, row, result)
     return 200, result
+
+
+def job_events(job_id, row, result):
+    # The ledger's conditional transitions are the durable source of order.
+    # A poll always returns the same prefix, including for rows created before SSE support.
+    run_id = row["invocationId"]
+    run = {"threadId": job_id, "runId": run_id}
+    events = [{"type": "RUN_STARTED", **run},
+              {"type": "CUSTOM", "name": "department.job.status", "value": {"state": "queued"}}]
+    if "runUntil" in row:
+        events.append({"type": "CUSTOM", "name": "department.job.status", "value": {"state": "running"}})
+    if result["state"] == "succeeded":
+        events.append({"type": "RUN_FINISHED", **run})
+    elif result["state"] == "incomplete":
+        # The run ended normally with a progress report; the original request is not complete.
+        events.append({"type": "RUN_FINISHED", **run, "result": {"incomplete": result["result"]["incomplete"]}})
+    elif result["state"] == "failed":
+        events.append({"type": "RUN_ERROR", "code": result["error"], "message": "ジョブの実行に失敗しました"})
+    return [{"eventId": f"{run_id}:{index}", "event": event} for index, event in enumerate(events, 1)]
 
 
 def run(event, context, run_request):
@@ -121,7 +142,8 @@ def run(event, context, run_request):
         else:
             status, outcome = run_request(department, job["system"], runtimes[department], invocation_id,
                                           data["prompt"], now + budget, data["conversationId"], data["provider"])
-        final = attributes({"state": "succeeded" if status == 200 else "failed", "statusCode": status,
+        state = "failed" if status != 200 else "incomplete" if "incomplete" in outcome["result"] else "succeeded"
+        final = attributes({"state": state, "statusCode": status,
                             "outcome": canonical(outcome).decode("ascii"), "invocationId": invocation_id})
         try:
             client.update_item(

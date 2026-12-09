@@ -42,26 +42,74 @@ Anthropicを使い、非同期で受け付ける例です。モデルIDと推論
 
 3方式は同じ部署Runtimeとエージェントを使います。
 
-## SSE
+### 呼び出し上限で停止した場合
 
-`ResponseApiUrl` の同じPOSTに `"responseMode":"stream"` を指定します。認可と入力検証を通過すると、`200 text/event-stream` が始まります。[API Gatewayのレスポンスストリーミング](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html)
+1回のリクエストで使えるのは、モデル呼び出し3回、ツール2ラウンド・合計5操作までです。上限を超える要求があると、エージェントは本処理を止め、利用者向けの途中経過を `200` で返します。`result.incomplete` があれば、元の依頼は完了していません。`answer` は回答ではなく報告で、停止理由、完了したツール操作と取得状況、未完了の作業を含みます。
+
+```json
+{
+  "result": {
+    "answer": "元の依頼は完了していません。ツール呼び出しの上限に達したため処理を停止しました。\n完了したツール操作は2件です。\n- search_kb_1（検索で本文のある抜粋を3件取得）\n- read_file_1（資料の本文を2000文字読み取り）\n\n…",
+    "incomplete": {"reason": "TOOL_CALL_LIMIT"}
+  },
+  "conversationId": "0123456789abcdef0123456789abcdef",
+  "requestId": "example-request"
+}
+```
+
+`incomplete.reason` は `MODEL_CALL_LIMIT` か `TOOL_CALL_LIMIT` です。報告を要約する推論が失敗した場合も、停止理由、完了したツール操作と取得状況、最終回答が未完了であることを返します。報告は会話のターンとして保存されるため、同じ `conversationId` で対象を絞った続きの依頼を送れます。
+
+## AG-UI SSE
+
+`ResponseApiUrl` の同じPOSTに `"responseMode":"stream"` を指定します。認可と入力検証を通過すると、`200 text/event-stream` が始まります。各SSEフレームの `data:` にAG-UIイベントが1つ入り、空行で区切られます。 [AG-UIイベント仕様](https://docs.ag-ui.com/concepts/events) [API Gatewayのレスポンスストリーミング](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html)
 
 ```text
-event: started
-data: {"requestId":"example-request"}
+data: {"type":"RUN_STARTED","threadId":"0123456789abcdef0123456789abcdef","runId":"example-request"}
 
-event: result
-data: {"result":{"answer":"手続きの概要です。"},"conversationId":"0123456789abcdef0123456789abcdef","requestId":"example-request"}
+data: {"type":"TEXT_MESSAGE_START","messageId":"example-request:1","role":"assistant"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"example-request:1","delta":"手続きの"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"example-request:1","delta":"概要です。"}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"example-request:1"}
+
+data: {"type":"RUN_FINISHED","threadId":"0123456789abcdef0123456789abcdef","runId":"example-request"}
 
 ```
 
-`started` は推論の完了前に送ります。`result` は回答全体と会話IDを一度送ります。実行中に失敗した場合は、`invocation_error` のJSONに `error`、`statusCode`、`requestId` を入れます。認可や入力のエラーはストリーム開始前にJSONで返します。終端イベントを受け取る前に切断された場合は結果不明として扱います。クライアントはPOSTのレスポンスを逐次読み込み、空行で区切って各イベントを処理します。
+- `threadId` は部署APIの `conversationId` と同じです。継続に使うIDは `RUN_FINISHED` で確定します。`runId` は `x-request-id` と同じです。`messageId` はこの実行内のテキストメッセージごとに採番します。
+- Runtimeでテキスト差分を受け取るたびに転送します。テキストを含むモデル呼び出しごとにメッセージを開閉します。ツール使用を挟むと複数メッセージになり得ます。履歴保存の成功後に `RUN_FINISHED` を送ります。
+- 開始後のエラーでは開いているテキストメッセージを閉じ、`RUN_ERROR` を1回送ります。イベントには固定の `message` と機械判定用の `code` が入ります。認可や入力のエラーは開始前にHTTPステータスとJSONで返します。
+- クライアントは終端前に切断された場合を結果不明として扱います。切断後に状態を再読する用途には非同期ジョブを使います。
+- [呼び出し上限で停止した場合](#呼び出し上限で停止した場合)は、同期JSONの `answer` と同じ報告を1つのテキストメッセージで送ります。報告は検証を終えてから送るため、生成途中の報告の断片は届きません。続く `RUN_FINISHED` の `result.incomplete` で元の依頼が未完了であることを示します。`result` のない `RUN_FINISHED` は完了です。
+
+```text
+data: {"type":"TEXT_MESSAGE_START","messageId":"example-request:2","role":"assistant"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"example-request:2","delta":"元の依頼は完了していません。ツール呼び出しの上限に達したため処理を停止しました。\n…"}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"example-request:2"}
+
+data: {"type":"RUN_FINISHED","threadId":"0123456789abcdef0123456789abcdef","runId":"example-request","result":{"incomplete":{"reason":"TOOL_CALL_LIMIT"}}}
+
+```
+
+アダプターの接続手順とローカルテストは[部署APIのAG-UI接続](ag-ui-compatibility.md)を参照してください。
 
 ## 非同期ジョブ
 
-受付時はDynamoDBへの保存後に `202` と `{"jobId":"…","requestId":"…"}` を返します。POSTと同じシステムキーで `GET /v1/departments/{departmentId}/jobs/{jobId}` を呼び出します。照会のHTTPステータスは `200` で、本文の `state` が `queued`、`running`、`succeeded`、`failed` のいずれかになります。終了時の `statusCode` は実行結果のステータスです。`succeeded` には `result` と `conversationId`、`failed` には `error` を返します。実行開始後の調査には `invocationId` を使います。照会には現在有効な同じシステムのキーと部署スコープが必要です。別の名前空間にあるジョブIDと期限切れのジョブIDは `404 JOB_NOT_FOUND` になります。
+受付時はDynamoDBへの保存後に `202` と `{"jobId":"…","requestId":"…"}` を返します。POSTと同じシステムキーで `GET /v1/departments/{departmentId}/jobs/{jobId}` を呼び出します。照会のHTTPステータスは `200` で、本文の `state` が `queued`、`running`、`succeeded`、`incomplete`、`failed` のいずれかになります。終了時の `statusCode` は実行結果のステータスです。`succeeded` と `incomplete` には `result` と `conversationId`、`failed` には `error` を返します。`incomplete` は呼び出し上限で停止したジョブで、`result` は[途中経過の報告](#呼び出し上限で停止した場合)です。実行開始後の調査には `invocationId` を使います。照会には現在有効な同じシステムのキーと部署スコープが必要です。別の名前空間にあるジョブIDと期限切れのジョブIDは `404 JOB_NOT_FOUND` になります。
 
 受付から60秒以内に実行を開始できない場合、照会は `JOB_START_DEADLINE` を返します。開始後は従来と同じ最大23秒のRuntime処理予算です。起動・結果保存の確定に失敗すると `JOB_OUTCOME_UNKNOWN` が返る場合があります。ジョブは最初の受付から24時間照会できます。TTLによる物理削除には遅延があり得ます。 [DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)
+
+`GET /v1/departments/{departmentId}/jobs/{jobId}?includeEvents=true` には、従来の照会結果に `events` が加わります。要素は `{"eventId":"<invocationId>:1","event":{"type":"RUN_STARTED","threadId":"<jobId>","runId":"<invocationId>"}}` の形です。
+
+1. 受付時点で `RUN_STARTED` と `CUSTOM` の `department.job.status`（`value.state = "queued"`）を読み出せます。
+2. 実行権取得後は同じ名前の `CUSTOM`（`value.state = "running"`）が続きます。開始前に期限切れになったジョブはこの段階を飛ばします。
+3. 終了後は `RUN_FINISHED` または `RUN_ERROR` が1つ続きます。`incomplete` のジョブでは `RUN_FINISHED` に `result.incomplete` が付きます。回答や報告は従来の `result` で取得します。
+
+毎回先頭から同じ順序で返すため、クライアントは処理済みの `eventId` を読み飛ばせます。イベントはジョブ行の状態と期限を強整合で読み出して組み立てます。進捗用の `threadId` はジョブIDです。会話の続行には `succeeded` または `incomplete` の結果の `conversationId` を使います。
 
 同じシステム・部署で同じ `Idempotency-Key` と同じ内容を送ると、受付済みジョブのIDを返します。キーが同じで本文の意味が異なる場合は `409 IDEMPOTENCY_CONFLICT`、残存行が期限切れの場合は `409 IDEMPOTENCY_KEY_EXPIRED` です。期限後の再利用は新規ジョブになる可能性があります。受付応答が通信断で失われた場合は、有効期間内に同じキーと本文で再送してください。キーを省略したリクエストを再送すると新しいジョブになります。
 

@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import threading
@@ -127,6 +128,52 @@ class RuntimeTests(unittest.TestCase):
         open_file.assert_not_called()
         gateway.assert_not_called()
         self.bedrock.converse.assert_called_once()
+
+    def test_http_stream_forwards_live_bedrock_text_and_waits_for_history_commit(self):
+        resume = threading.Event()
+
+        def model_events():
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {
+                "reasoningContent": {"text": "private reasoning"}}}}
+            yield {"contentBlockStop": {"contentBlockIndex": 0}}
+            yield {"contentBlockDelta": {"contentBlockIndex": 1, "delta": {"text": "前半"}}}
+            if not resume.wait(5):
+                raise TimeoutError("client did not receive the first delta")
+            for text in ("<reas", "oning>private tagged text</reason", "ing>後半"):
+                yield {"contentBlockDelta": {"contentBlockIndex": 1, "delta": {"text": text}}}
+            yield {"contentBlockStop": {"contentBlockIndex": 1}}
+            yield {"messageStop": {"stopReason": "end_turn"}}
+
+        self.bedrock.converse_stream.return_value = {"stream": model_events()}
+        with (runtime.ThreadingHTTPServer(("127.0.0.1", 0), runtime.Handler) as server,
+              patch.dict(os.environ, self.cfg),
+              patch.object(runtime.boto3, "Session", return_value=self.session),
+              patch.object(runtime, "load", return_value=(None, [])),
+              patch.object(runtime, "append") as append):
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                connection.request("POST", "/invocations", json.dumps({**self.call, "newConversation": True}),
+                                   {"Accept": "text/event-stream", "Content-Type": "application/json"})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
+                self.assertEqual(json.loads(response.readline().removeprefix(b"data: ")), {"delta": "前半"})
+                self.assertEqual(response.readline(), b"\n")
+                append.assert_not_called()
+                resume.set()
+                frames = [json.loads(line.removeprefix(b"data: ")) for line in response.read().splitlines() if line]
+                self.assertEqual(frames, [{"delta": "後半"}, {"end": True}, {"ok": True}])
+                self.assertEqual(append.call_args.args[-2], "前半後半")
+            finally:
+                resume.set()
+                connection.close()
+                server.shutdown()
+                thread.join()
+        self.bedrock.converse_stream.assert_called_once()
+        self.bedrock.converse.assert_not_called()
 
     def test_only_enabled_runtime_queues_telemetry_and_preserves_response(self):
         from app import telemetry

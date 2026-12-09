@@ -83,9 +83,11 @@ class JobsTests(unittest.TestCase):
         result = handlers.invoke(request, self.context)
         return result["statusCode"], json.loads(result["body"])
 
-    def poll(self, job_id, *, dep="sales", system="source-a"):
+    def poll(self, job_id, *, dep="sales", system="source-a", include_events=False):
         request = event(dep=dep, system=system, route=JOB_ROUTE)
         request["pathParameters"]["jobId"] = job_id
+        if include_events:
+            request["queryStringParameters"] = {"includeEvents": "true"}
         result = handlers.invoke(request, self.context)
         return result["statusCode"], json.loads(result["body"])
 
@@ -101,36 +103,53 @@ class JobsTests(unittest.TestCase):
         self.assertEqual(self.submit(prompt="different")[0], 409)
         self.assertEqual(len(self.ledger.rows), 1)
         self.sdk.invoke_agent_runtime.assert_not_called()
-        self.assertEqual(self.poll(job_id)[1]["state"], "queued")
+        self.assertNotIn("events", self.poll(job_id)[1])
+        accepted = self.poll(job_id, include_events=True)[1]["events"]
+        self.assertEqual([item["event"]["type"] for item in accepted], ["RUN_STARTED", "CUSTOM"])
         handlers.run_job(self.delivery(), self.context)
         handlers.run_job(self.delivery(), self.context)
         self.sdk.invoke_agent_runtime.assert_called_once()
-        result = self.poll(job_id)[1]
+        result = self.poll(job_id, include_events=True)[1]
         self.assertEqual((result["state"], result["result"]), ("succeeded", {"answer": "private result"}))
         self.assertNotIn("data", next(iter(self.ledger.rows.values())))
+        replay = result["events"]
+        self.assertEqual(replay[:2], accepted)
+        self.assertEqual(replay, self.poll(job_id, include_events=True)[1]["events"])
+        start, queued, running, finished = [item["event"] for item in replay]
+        self.assertEqual((start["threadId"], start["runId"]), (job_id, result["invocationId"]))
+        self.assertEqual((queued["value"]["state"], running["value"]["state"]), ("queued", "running"))
+        self.assertEqual(finished, {**start, "type": "RUN_FINISHED"})
+        self.assertEqual(len({item["eventId"] for item in replay}), 4)
+        self.assertNotIn("private result", json.dumps(replay))
         stream = event({"prompt": "test", "conversationId": "a" * 32, "provider": "openai",
                         "responseMode": "stream"})
         stream["streamDeadline"] = self.now + 23
-        self.assertEqual(handlers.invoke(stream, self.context)["statusCode"], 200)
+        plan = handlers.invoke(stream, self.context)["streamInvocation"]
         self.assertEqual(handlers.invoke(event({"prompt": "test", "conversationId": "a" * 32,
                                                 "provider": "openai"}), self.context)["statusCode"], 200)
         calls = [call.kwargs for call in self.sdk.invoke_agent_runtime.call_args_list]
         self.assertEqual({call["agentRuntimeArn"] for call in calls}, {"arn:sales"})
         self.assertEqual(len({call["runtimeSessionId"] for call in calls}), 1)
+        self.assertEqual(plan["payload"]["historySession"], calls[0]["runtimeSessionId"])
         self.assertEqual({json.loads(call["payload"])["provider"] for call in calls}, {"openai"})
-        for forbidden in (self.poll(job_id, system="source-b"), self.poll(job_id, dep="systems")):
+        for forbidden in (self.poll(job_id, system="source-b", include_events=True),
+                          self.poll(job_id, dep="systems", include_events=True)):
             self.assertEqual(forbidden[0], 404)
             self.assertNotIn("private result", json.dumps(forbidden))
-        self.assertEqual(self.poll(job_id, dep="support")[0], 403)
+            self.assertNotIn("events", forbidden[1])
+        self.assertEqual(self.poll(job_id, dep="support", include_events=True)[0], 403)
 
     def test_expired_queue_never_starts_and_expired_result_is_hidden_before_ttl_removal(self):
         _, body = self.submit()
         self.now += jobs.QUEUE_SECONDS
         handlers.run_job(self.delivery(), self.context)
         self.sdk.invoke_agent_runtime.assert_not_called()
-        self.assertEqual(self.poll(body["jobId"])[1]["error"], "JOB_START_DEADLINE")
+        result = self.poll(body["jobId"], include_events=True)[1]
+        self.assertEqual(result["error"], "JOB_START_DEADLINE")
+        self.assertEqual([item["event"]["type"] for item in result["events"]], ["RUN_STARTED", "CUSTOM", "RUN_ERROR"])
+        self.assertEqual(result["events"][-1]["event"]["code"], "JOB_START_DEADLINE")
         self.now += jobs.RETENTION_SECONDS
-        self.assertEqual(self.poll(body["jobId"])[0], 404)
+        self.assertEqual(self.poll(body["jobId"], include_events=True)[0], 404)
         self.assertEqual(self.submit()[0], 409)
 
     def test_lost_result_write_cannot_repeat_inference(self):
@@ -139,9 +158,13 @@ class JobsTests(unittest.TestCase):
         with self.assertRaises(ClientError):
             handlers.run_job(self.delivery(), self.context)
         handlers.run_job(self.delivery(), self.context)
-        self.assertEqual(self.poll(body["jobId"])[1]["state"], "running")
+        running = self.poll(body["jobId"], include_events=True)[1]
+        self.assertEqual(running["state"], "running")
         self.now += 30
-        self.assertEqual(self.poll(body["jobId"])[1]["error"], "JOB_OUTCOME_UNKNOWN")
+        expired = self.poll(body["jobId"], include_events=True)[1]
+        self.assertEqual(expired["error"], "JOB_OUTCOME_UNKNOWN")
+        self.assertEqual(expired["events"][:-1], running["events"])
+        self.assertEqual(expired["events"][-1]["event"]["type"], "RUN_ERROR")
         self.sdk.invoke_agent_runtime.assert_called_once()
 
     def test_pause_keeps_status_readable_and_stops_new_execution(self):
