@@ -12,12 +12,13 @@
 
 ## ビルドとローカルテスト
 
-初回は以下の3行でPython環境を準備します。新しいPowerShellを開いたときは、後続のコマンドのために `$py` を指定してください。
+初回は以下の4行でPython環境と、応答ブリッジ・CDKのNode.js依存を準備します。新しいPowerShellを開いたときは、後続のコマンドのために `$py` を指定してください。
 
 ```powershell
 py -3.14 -m venv .venv
 $py = './.venv/Scripts/python.exe'
 & $py -m pip install -r requirements-dev.txt
+npm ci
 ```
 
 サンプル設定を合成してテストを実行し、両ZIPを作成・検査します。実環境用のテンプレートは両ZIPの `VersionId` を取得してから生成します。
@@ -32,9 +33,9 @@ node --test tests/response_stream.test.cjs
 & $py -m zipfile -t out/runtime.zip
 ```
 
-`out/resources.md` は生成した構成のリソース一覧です。環境を切り替えて生成すると `out/template.yaml` とともに上書きされます。Lambda ZIP はPython 3.12用の `app/` とNode.js 26用の `response_stream.js` を含み、各環境の同梱SDKを使います。`package_lambda.py` はZIPとSHA-256を出力します。Node.js 24以降のLambdaはコールバック形式のハンドラーに対応せず、ハンドラーや応答ストリームの終了後に未完了のPromiseを待ちません。`response_stream.js` は非同期ハンドラーで応答ストリームの完了までawaitします。 [Node.jsハンドラー](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-handler.html) [応答ストリーミング関数](https://docs.aws.amazon.com/lambda/latest/dg/config-rs-write-functions.html) [Lambda PythonのZIP配布](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html) [Lambda Node.jsのZIP配布](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-package.html)
+`out/resources.md` は生成した構成のリソース一覧です。環境を切り替えて生成すると `out/template.yaml` とともに上書きされます。Lambda ZIP はPython 3.12用の `app/` とNode.js 26用の `response_stream.js` を含みます。`response_stream.js` は、`package_lambda.py` が `scripts/build-bridge.cjs` で毎回作り直すesbuildのバンドルです。AG-UIのSDK（`@ag-ui/client`、`@ag-ui/core`、`@ag-ui/encoder` とその依存）を1ファイルに含め、AWS SDK for JavaScriptとPythonのboto3は各Lambdaランタイムに同梱されたものを使います。`package_lambda.py` はZIPとSHA-256を出力します。Node.js 24以降のLambdaはコールバック形式のハンドラーに対応せず、ハンドラーや応答ストリームの終了後に未完了のPromiseを待ちません。`response_stream.js` は非同期ハンドラーで応答ストリームの完了までawaitします。 [Node.jsハンドラー](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-handler.html) [応答ストリーミング関数](https://docs.aws.amazon.com/lambda/latest/dg/config-rs-write-functions.html) [Lambda PythonのZIP配布](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html) [Lambda Node.jsのZIP配布](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-package.html)
 
-Runtime ZIP は、固定版の Linux ARM64 用ホイール、`runtime_main.py`、共通の実行コード、`agents/` の部署別Pythonコード、Strands SDKを含む固定版依存を格納します。AgentCore の管理 Python 3.14 で、既存の `GET /ping` と `POST /invocations` を提供します。Windowsやx64でのローカル確認では、上記の仮想環境からソースを使ってテストします。配備用ZIPに含まれるARM64ネイティブ依存を実行する場合は、Python 3.14を備えた互換性のあるLinux ARM64環境で展開します。V2セッション権限、S3マウント、KB、Gateway、OTelの到着は実環境の疎通で確認します。[Python の直接コード配布](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-code-deploy-python.html)
+Runtime ZIP は、固定版の Linux ARM64 用ホイール、`runtime_main.py`、共通の実行コード、`agents/` の部署別Pythonコード、Strands SDKとAG-UIの `ag-ui-protocol` を含む固定版依存を格納します。AgentCore の管理 Python 3.14 で、既存の `GET /ping` と `POST /invocations` を提供します。Windowsやx64でのローカル確認では、上記の仮想環境からソースを使ってテストします。配備用ZIPに含まれるARM64ネイティブ依存を実行する場合は、Python 3.14を備えた互換性のあるLinux ARM64環境で展開します。V2セッション権限、S3マウント、KB、Gateway、OTelの到着は実環境の疎通で確認します。[Python の直接コード配布](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-code-deploy-python.html)
 
 ## コンソール認証で変更用プロファイルを準備する
 
@@ -251,7 +252,7 @@ Invoke-DeploymentAws $readProfile @('bedrock-agentcore-control','list-gateway-ta
 
 | コマンド | 作るもの・役割 |
 | --- | --- |
-| `package_lambda.py` | Lambda用の `out/lambda.zip`。必要なプロジェクト内のファイルをPython標準の `zipfile` でまとめる。Pythonの呼び出し・ワーカーとNode.jsのSSEブリッジを含め、各Lambdaランタイムに同梱されたAWS SDKを使う。AWSは依存の版を管理するため、SDKもパッケージに含めることを推奨している。 [Lambda公式のZIP手順](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html) |
+| `package_lambda.py` | Lambda用の `out/lambda.zip`。必要なプロジェクト内のファイルをPython標準の `zipfile` でまとめる。Node.jsのSSEブリッジはesbuildでAG-UIのSDKごと1ファイルにバンドルしてから含める。Lambdaは `node_modules` のないZIPでも、バンドル済みの依存を読み込める。AWS SDKは各Lambdaランタイムに同梱されたものを使う。AWSは依存の版を管理するため、SDKもパッケージに含めることを推奨している。 [Lambda公式のZIP手順](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html) [Node.jsのZIPと依存](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-package.html) |
 | `package_runtime.py` | AgentCore用の `out/runtime.zip`。公式のPython CodeZip手順に沿い、対象環境向けのLinux ARM64ホイールとコードをZIPにまとめる。このリポジトリでは固定した依存関係を `pip` で取得し、Python標準の `zipfile` で作成する。 [AgentCore公式のCodeZip手順](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-code-deploy-python.html) |
 | `generate.py --config config.json` | リポジトリ独自の生成処理。入力の `config.json` と発行済みZIPのS3キー・`VersionId` から `out/template.yaml` を作る。CDK用にプロジェクト名とリージョンを記録した `out/deployment.json` も出力する。ZIPの版は、同じファイルを再配置・切り戻しできるようにテンプレートに固定している。 [AgentCoreのS3指定](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-bedrockagentcore-runtime-s3location.html) |
 | `cdk synth` / `cdk diff` / `cdk deploy` | CDKは `CfnInclude` で生成済みYAMLを読み込み、リソースの論理IDを維持する。AWSでのスタック管理にはCloudFormationを使う。 [CDKのテンプレート取り込み](https://docs.aws.amazon.com/cdk/v2/guide/use-cfn-template.html) [CDK deploy](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-deploy.html) |

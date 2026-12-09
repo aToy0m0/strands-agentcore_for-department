@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 from botocore.exceptions import ClientError
 
 from app import history, proof, runtime, tools
+from app import server as http_server
 
 
 class HistoryTests(unittest.TestCase):
@@ -95,7 +96,7 @@ class RuntimeTests(unittest.TestCase):
         self.session = SimpleNamespace(region_name="us-east-1", client=lambda service_name, config, **_: {
             "dynamodb": self.ddb, "bedrock-agent-runtime": self.kb, "bedrock-runtime": self.bedrock,
         }[service_name])
-        self.call = {"prompt": "next question", "requestId": "request-id", "historySession": "a" * 64,
+        self.call = {"prompt": "next question", "requestId": "request-id", "threadId": "b" * 32, "historySession": "a" * 64,
                      "newConversation": False, "deadline": int(time.time()) + 20}
 
     def test_restore_from_ddb_and_commit_with_a_fresh_sdk_session(self):
@@ -146,7 +147,7 @@ class RuntimeTests(unittest.TestCase):
             yield {"messageStop": {"stopReason": "end_turn"}}
 
         self.bedrock.converse_stream.return_value = {"stream": model_events()}
-        with (runtime.ThreadingHTTPServer(("127.0.0.1", 0), runtime.Handler) as server,
+        with (http_server.ThreadingHTTPServer(("127.0.0.1", 0), http_server.Handler) as server,
               patch.dict(os.environ, self.cfg),
               patch.object(runtime.boto3, "Session", return_value=self.session),
               patch.object(runtime, "load", return_value=(None, [])),
@@ -160,12 +161,21 @@ class RuntimeTests(unittest.TestCase):
                 response = connection.getresponse()
                 self.assertEqual(response.status, 200)
                 self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
-                self.assertEqual(json.loads(response.readline().removeprefix(b"data: ")), {"delta": "前半"})
-                self.assertEqual(response.readline(), b"\n")
+                run = {"threadId": "b" * 32, "runId": "request-id"}
+                message = {"messageId": "request-id:1"}
+                first = []
+                for _ in range(3):
+                    first.append(json.loads(response.readline().removeprefix(b"data: ")))
+                    self.assertEqual(response.readline(), b"\n")
+                self.assertEqual(first, [{"type": "RUN_STARTED", **run},
+                                         {"type": "TEXT_MESSAGE_START", **message, "role": "assistant"},
+                                         {"type": "TEXT_MESSAGE_CONTENT", **message, "delta": "前半"}])
                 append.assert_not_called()
                 resume.set()
                 frames = [json.loads(line.removeprefix(b"data: ")) for line in response.read().splitlines() if line]
-                self.assertEqual(frames, [{"delta": "後半"}, {"end": True}, {"ok": True}])
+                self.assertEqual(frames, [{"type": "TEXT_MESSAGE_CONTENT", **message, "delta": "後半"},
+                                          {"type": "TEXT_MESSAGE_END", **message},
+                                          {"type": "RUN_FINISHED", **run}])
                 self.assertEqual(append.call_args.args[-2], "前半後半")
             finally:
                 resume.set()

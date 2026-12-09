@@ -174,3 +174,21 @@ class JobsTests(unittest.TestCase):
             handlers.run_job(self.delivery(), self.context)
             self.assertEqual(self.poll(body["jobId"])[1]["error"], "INVOCATION_PAUSED")
         self.sdk.invoke_agent_runtime.assert_not_called()
+
+
+class JobEventFormatTests(unittest.TestCase):
+    """The replayed events are the ag-ui-protocol serialization of the same events."""
+
+    def test_every_terminal_state_replays_sdk_valid_events(self):
+        from ag_ui.core import Event
+        from pydantic import TypeAdapter
+
+        adapter = TypeAdapter(Event)
+        row = {"invocationId": "invocation", "runUntil": 1}
+        for result in ({"state": "running"}, {"state": "succeeded"},
+                       {"state": "incomplete", "result": {"incomplete": {"reason": "MODEL_CALL_LIMIT"}}},
+                       {"state": "failed", "error": "RUNTIME_TIMEOUT"}):
+            with self.subTest(state=result["state"]):
+                for item in jobs.job_events("job", row, result):
+                    event = item["event"]
+                    self.assertEqual(adapter.validate_python(event).model_dump(mode="json", by_alias=True), event)

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from app import call_limits, handlers, runtime
+from app import server as http_server
 from test_api import event, runtime_response
 import test_jobs
 
@@ -54,7 +55,7 @@ class CallLimitTests(unittest.TestCase):
         patcher = patch.object(runtime.boto3, "Session", return_value=session)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.call = {"prompt": "compare the references", "requestId": "request-id", "historySession": "a" * 64,
+        self.call = {"prompt": "compare the references", "requestId": "request-id", "threadId": "b" * 32, "historySession": "a" * 64,
                      "newConversation": True, "deadline": int(time.time()) + 20}
 
     def run_turns(self, *turns):
@@ -164,7 +165,7 @@ class CallLimitTests(unittest.TestCase):
             stream_turn({"text": "途中<thinking>private</thinking>経過"}, stop="end_turn"),
         ]
         with (patch.object(call_limits, "MAX_MODEL_CALLS", 2),
-              runtime.ThreadingHTTPServer(("127.0.0.1", 0), runtime.Handler) as server,
+              http_server.ThreadingHTTPServer(("127.0.0.1", 0), http_server.Handler) as server,
               patch.dict(os.environ, self.cfg)):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -182,8 +183,15 @@ class CallLimitTests(unittest.TestCase):
         self.assertTrue(answer.startswith("元の依頼は完了していません。モデル呼び出しの上限"))
         self.assertTrue(answer.endswith("途中経過"))
         # The report is one complete message; no fragment of the unvalidated report is streamed first.
-        self.assertEqual(frames, [{"delta": "調べます"}, {"end": True}, {"delta": answer}, {"end": True},
-                                  {"incomplete": {"reason": "MODEL_CALL_LIMIT"}}, {"ok": True}])
+        run = {"threadId": "b" * 32, "runId": "request-id"}
+        first, second = {"messageId": "request-id:1"}, {"messageId": "request-id:2"}
+        self.assertEqual(frames, [
+            {"type": "RUN_STARTED", **run},
+            {"type": "TEXT_MESSAGE_START", **first, "role": "assistant"},
+            {"type": "TEXT_MESSAGE_CONTENT", **first, "delta": "調べます"}, {"type": "TEXT_MESSAGE_END", **first},
+            {"type": "TEXT_MESSAGE_START", **second, "role": "assistant"},
+            {"type": "TEXT_MESSAGE_CONTENT", **second, "delta": answer}, {"type": "TEXT_MESSAGE_END", **second},
+            {"type": "RUN_FINISHED", **run, "result": {"incomplete": {"reason": "MODEL_CALL_LIMIT"}}}])
         self.assertEqual(self.kb.retrieve.call_count, 1)
         self.bedrock.converse.assert_not_called()
 

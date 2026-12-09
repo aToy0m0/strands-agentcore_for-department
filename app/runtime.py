@@ -1,4 +1,4 @@
-"""AgentCore HTTP Runtime. The handler loads V2 session credentials on every job."""
+"""Department request processing. Each request loads V2 session credentials."""
 import logging
 import os
 import re
@@ -7,7 +7,6 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 import urllib.request
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import boto3
 from botocore.auth import SigV4Auth
@@ -157,22 +156,29 @@ def read_mcp_events(stream, rpc_id, deadline):
     raise ValueError("missing MCP result event")
 
 
-def run(payload, config=os.environ, *, on_text=None):
+def valid_envelope(payload):
+    """Check the envelope the invocation Lambda builds from the authorized request."""
+    required = {"prompt", "deadline", "requestId", "threadId", "historySession", "newConversation"}
     try:
-        required = {"prompt", "deadline", "requestId", "historySession", "newConversation"}
-        if (type(payload) is not dict or not required <= set(payload) <= required | {"provider"}
-                or payload.get("provider", "bedrock") not in PROVIDERS
-                or type(payload["newConversation"]) is not bool
-                or not isinstance(payload["historySession"], str)
-                or not re.fullmatch(r"[a-f0-9]{64}", payload["historySession"])
-                or type(payload["deadline"]) is not int or not isinstance(payload["requestId"], str)
-                or not re.fullmatch(r"[a-zA-Z0-9_+=-]{1,96}", payload["requestId"])):
-            raise ValueError("invalid envelope")
-        prompt = payload["prompt"]
-        if not text_bytes(prompt).strip() or len(text_bytes(prompt)) > MAX_PROMPT:
-            raise ValueError("invalid prompt")
+        return (type(payload) is dict and required <= set(payload) <= required | {"provider"}
+                and payload.get("provider", "bedrock") in PROVIDERS
+                and type(payload["newConversation"]) is bool
+                and isinstance(payload["historySession"], str)
+                and re.fullmatch(r"[a-f0-9]{64}", payload["historySession"]) is not None
+                and isinstance(payload["threadId"], str)
+                and re.fullmatch(r"[a-f0-9]{32}", payload["threadId"]) is not None
+                and type(payload["deadline"]) is int and isinstance(payload["requestId"], str)
+                and re.fullmatch(r"[a-zA-Z0-9_+=-]{1,96}", payload["requestId"]) is not None
+                and bool(text_bytes(payload["prompt"]).strip())
+                and len(text_bytes(payload["prompt"])) <= MAX_PROMPT)
     except (ValueError, TypeError):
+        return False
+
+
+def run(payload, config=os.environ, *, on_text=None):
+    if not valid_envelope(payload):
         return {"ok": False, "error": "INVALID_REQUEST"}
+    prompt = payload["prompt"]
     deadline = payload["deadline"]
     provider = payload.get("provider", "bedrock")
     request_id = payload["requestId"]
@@ -291,65 +297,3 @@ def run(payload, config=os.environ, *, on_text=None):
     finally:
         if otel:
             otel.finish(session, outcome)
-
-
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, _format, *_args):
-        pass
-
-    def send_json(self, status, body):
-        raw = canonical(body)
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
-
-    def do_GET(self):
-        self.send_json(200 if self.path == "/ping" else 404, {"status": "Healthy"})
-
-    def do_POST(self):
-        if self.path != "/invocations":
-            self.send_json(404, {"error": "NOT_FOUND"})
-            return
-        try:
-            size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= HTTP_MAX:
-                raise ValueError("invalid size")
-            payload = strict_json(self.rfile.read(size))
-        except (ValueError, TypeError, RecursionError):
-            self.send_json(200, {"ok": False, "error": "INVALID_REQUEST"})
-            return
-        if self.headers.get("Accept") != "text/event-stream":
-            self.send_json(200, run(payload))
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-store")
-        # HTTP/1.0 uses connection close to delimit this response.
-        self.end_headers()
-        disconnected = False
-
-        def send(event):
-            nonlocal disconnected
-            if not disconnected:
-                try:
-                    self.wfile.write(b"data: " + canonical(event) + b"\n\n")
-                    self.wfile.flush()
-                except OSError:
-                    # Finish inference accounting and the history write after client disconnect.
-                    disconnected = True
-
-        result = run(payload, on_text=lambda text: send({"end": True} if text is None else {"delta": text}))
-        if result["ok"] and "incomplete" in result["result"]:
-            send({"incomplete": result["result"]["incomplete"]})
-        send({"ok": True} if result["ok"] else {"error": result["error"]})
-
-
-def main():
-    logging.basicConfig(level=logging.INFO)
-    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
-
-
-if __name__ == "__main__":
-    main()
