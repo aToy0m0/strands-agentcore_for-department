@@ -4,7 +4,7 @@
 
 | 対象 | 確認すること |
 | --- | --- |
-| ローカル | Python 3.14、Node.js・npm、AWS CLI v2、PowerShell 7 |
+| ローカル | Python 3.14、Node.js 26（Lambdaの `nodejs26.x` と同じ系列）・npm、AWS CLI v2、PowerShell 7 |
 | リージョンとモデル | サンプルは `us-east-1` と同一リージョンで呼ぶ `amazon.nova-lite-v1:0`。生成器が許可する組み合わせに限る。AgentCore Runtime V2、S3 マウント、Gateway のヘッダー伝播、対象モデルの利用可否を確認する |
 | 部署資料 | 部署ごとに既存 S3 のバケットと重複しないプレフィックス、別々の Bedrock Knowledge Base（KB）を用意する。対象アカウント・リージョン、資料の分離、KB の状態とデータ同期を所有者と確認する |
 | S3 の SSE-KMS | 該当する部署のみ設定に既存キー ID を指定し、バケットとキーポリシーが Runtime 実行ロールからの読み取りと復号を許すことを所有者と確認する |

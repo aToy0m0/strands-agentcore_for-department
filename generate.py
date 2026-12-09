@@ -616,7 +616,7 @@ def stack(cfg):
     rest = "ResponseApi"
     function("ResponseBridge", "response_stream.handler", "JSONとAG-UI SSEを返すREST API用Lambda", [
         statement("lambda:InvokeFunction", att("Invoke")), invoke_access,
-    ], {"INVOKE_FUNCTION": ref("Invoke")}, timeout=INVOKE_TIMEOUT + 2, runtime="nodejs22.x")
+    ], {"INVOKE_FUNCTION": ref("Invoke")}, timeout=INVOKE_TIMEOUT + 2, runtime="nodejs26.x")
     lambda_uri = "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/"
     auth_uri = sub(lambda_uri + "2015-03-31/functions/${Fn}/invocations", Fn=att("Authorizer"))
     paths = {}

@@ -32,7 +32,7 @@ node --test tests/response_stream.test.cjs
 & $py -m zipfile -t out/runtime.zip
 ```
 
-`out/resources.md` は生成した構成のリソース一覧です。環境を切り替えて生成すると `out/template.yaml` とともに上書きされます。Lambda ZIP はPython 3.12用の `app/` とNode.js 22用の `response_stream.js` を含み、各環境の同梱SDKを使います。`package_lambda.py` はZIPとSHA-256を出力します。 [Lambda PythonのZIP配布](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html) [Lambda Node.jsのZIP配布](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-package.html)
+`out/resources.md` は生成した構成のリソース一覧です。環境を切り替えて生成すると `out/template.yaml` とともに上書きされます。Lambda ZIP はPython 3.12用の `app/` とNode.js 26用の `response_stream.js` を含み、各環境の同梱SDKを使います。`package_lambda.py` はZIPとSHA-256を出力します。Node.js 24以降のLambdaはコールバック形式のハンドラーに対応せず、ハンドラーや応答ストリームの終了後に未完了のPromiseを待ちません。`response_stream.js` は非同期ハンドラーで応答ストリームの完了までawaitします。 [Node.jsハンドラー](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-handler.html) [応答ストリーミング関数](https://docs.aws.amazon.com/lambda/latest/dg/config-rs-write-functions.html) [Lambda PythonのZIP配布](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html) [Lambda Node.jsのZIP配布](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-package.html)
 
 Runtime ZIP は、固定版の Linux ARM64 用ホイール、`runtime_main.py`、共通の実行コード、`agents/` の部署別Pythonコード、Strands SDKを含む固定版依存を格納します。AgentCore の管理 Python 3.14 で、既存の `GET /ping` と `POST /invocations` を提供します。Windowsやx64でのローカル確認では、上記の仮想環境からソースを使ってテストします。配備用ZIPに含まれるARM64ネイティブ依存を実行する場合は、Python 3.14を備えた互換性のあるLinux ARM64環境で展開します。V2セッション権限、S3マウント、KB、Gateway、OTelの到着は実環境の疎通で確認します。[Python の直接コード配布](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-code-deploy-python.html)
 
