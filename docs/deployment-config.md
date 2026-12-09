@@ -44,6 +44,8 @@
 
 たとえば、サンプルと同じ `"region": "us-east-1"` でSonnet 5.5を使う場合は、`"model": "us.anthropic.claude-sonnet-5-5"` に変更します。Opus 5.5なら `"model": "us.anthropic.claude-opus-5-5"` です。生成時に表にない配置先とプロファイルの組み合わせを拒否します。[Haiku 5.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html) [Sonnet 5.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html) [Opus 5.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-5.html)
 
+Claude 5.5を使う場合は、[Claudeの利用有効化手順](bedrock-claude-access.md)で契約状態と推論プロファイルを配備前に確認します。
+
 RuntimeのIAM権限は、選んだプロファイルと、そのプロファイルを経由する各推論先の基盤モデルだけに絞ります。配備前に配置先リージョンの `GetInferenceProfile` で実際の推論先を照合し、全候補でSCPが推論を許可することとデータの地域要件を確認します。[地理別クロスリージョン推論](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html)
 
 費用計測を使う場合は、配置先と選択モデルに適用される入出力100万トークンあたりのUSD単価を確認し、`costControl.inputUsdPerMillion` と `costControl.outputUsdPerMillion` に設定します。モデルを切り替えるときは同時に単価を更新します。[Bedrockの料金](https://aws.amazon.com/bedrock/pricing/) [推論費用の月次上限](operations.md#推論費用の月次上限)
