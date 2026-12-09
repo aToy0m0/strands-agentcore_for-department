@@ -46,7 +46,7 @@ def openai_answer(tool=False):
 class ModelProviderTests(unittest.TestCase):
     def payload(self, provider):
         return {"prompt": "hello", "deadline": int(time.time()) + 20, "requestId": "request-id",
-                "historySession": "a" * 64, "newConversation": True, "provider": provider}
+                "threadId": "b" * 32, "historySession": "a" * 64, "newConversation": True, "provider": provider}
 
     def test_unconfigured_provider_is_rejected_before_accessing_aws(self):
         with patch.object(runtime.boto3, "Session") as session:

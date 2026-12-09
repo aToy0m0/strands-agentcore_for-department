@@ -190,7 +190,7 @@ def runtime_request(department, system, request_id, prompt, deadline, conversati
     if provider != "bedrock":
         identity.append(provider)
     session = hashlib.sha256(canonical(identity)).hexdigest()
-    payload = {"prompt": prompt, "deadline": deadline, "requestId": request_id,
+    payload = {"prompt": prompt, "deadline": deadline, "requestId": request_id, "threadId": conversation,
                "historySession": session, "newConversation": new}
     if provider != "bedrock":
         payload["provider"] = provider

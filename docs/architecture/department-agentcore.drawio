@@ -210,7 +210,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="bridge-runtime-text" value="InvokeAgentRuntime&lt;br&gt;回答差分のSSE" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
+        <mxCell id="bridge-runtime-text" value="InvokeAgentRuntime&lt;br&gt;AG-UIイベントのSSE" style="text;html=1;whiteSpace=wrap;overflow=hidden;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Arial;fontColor=#232F3E;fontSize=12;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry as="geometry" x="579" y="449" width="161" height="36" />
         </mxCell>
       </root>

@@ -127,7 +127,7 @@ class CostControlTests(unittest.TestCase):
         db, kb, model = Mock(), Mock(), Mock()
         kb.retrieve.return_value = {"retrievalResults": []}
         payload = {"prompt": "test", "deadline": int(time.time()) + 25, "requestId": "request",
-                   "historySession": "a" * 64, "newConversation": True}
+                   "threadId": "b" * 32, "historySession": "a" * 64, "newConversation": True}
         base = {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [{"text": "answer"}]}}}
         context = {"dynamodb": db, "bedrock-agent-runtime": kb, "bedrock-runtime": model}
         session = SimpleNamespace(region_name="us-east-1", client=lambda service_name, **_: context[service_name])
@@ -159,7 +159,7 @@ class CostControlTests(unittest.TestCase):
     def test_each_converse_is_budgeted_with_a_distinct_usage_event(self):
         db, kb, model = Mock(), Mock(), Mock()
         payload = {"prompt": "test", "deadline": int(time.time()) + 25, "requestId": "request",
-                   "historySession": "a" * 64, "newConversation": True}
+                   "threadId": "b" * 32, "historySession": "a" * 64, "newConversation": True}
         call = {"toolUse": {"name": "search_kb_1", "toolUseId": "kb", "input": {}}}
         usage = {"inputTokens": 1, "outputTokens": 1}
         model.converse.side_effect = [

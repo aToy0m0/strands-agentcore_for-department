@@ -79,8 +79,10 @@ data: {"type":"RUN_FINISHED","threadId":"0123456789abcdef0123456789abcdef","runI
 ```
 
 - `threadId` は部署APIの `conversationId` と同じです。継続に使うIDは `RUN_FINISHED` で確定します。`runId` は `x-request-id` と同じです。`messageId` はこの実行内のテキストメッセージごとに採番します。
-- Runtimeでテキスト差分を受け取るたびに転送します。テキストを含むモデル呼び出しごとにメッセージを開閉します。ツール使用を挟むと複数メッセージになり得ます。履歴保存の成功後に `RUN_FINISHED` を送ります。
-- 開始後のエラーでは開いているテキストメッセージを閉じ、`RUN_ERROR` を1回送ります。イベントには固定の `message` と機械判定用の `code` が入ります。認可や入力のエラーは開始前にHTTPステータスとJSONで返します。
+- RuntimeがAG-UIイベントを生成し、REST応答ブリッジが検証して転送します。Runtimeでテキスト差分を受け取るたびにイベントを送ります。テキストを含むモデル呼び出しごとにメッセージを開閉します。ツール使用を挟むと複数メッセージになり得ます。履歴保存の成功後に `RUN_FINISHED` を送ります。
+- ストリームは必ず `RUN_STARTED` で始まります。開始後のエラーでは開いているテキストメッセージを閉じ、`RUN_ERROR` を1回送ります。イベントには固定の `message` と機械判定用の `code` が入ります。認可や入力のエラーは開始前にHTTPステータスとJSONで返します。
+- 各イベントはAG-UI SDKのエンコーダーが書き出す1行の `data:` で、LFの空行で区切られます。`@ag-ui/client` の `HttpAgent` などのAG-UI SDKでそのまま読み取れます。
+- `RUN_ERROR` の `OUTCOME_UNKNOWN` は、Runtimeの応答をブリッジが受け付けなかった場合にも返ります。運用担当は `requestId` で `ResponseBridge` のログを確認します。ログには失敗の種類（`JSON`、`EVENT_SHAPE`、`EVENT_ORDER`、`UPSTREAM_HTTP`、`CONTENT_TYPE`、`TOO_LARGE`、`MISSING_TERMINAL`、`TIMEOUT`）と上流のHTTP状態だけが出ます。`EVENT_SHAPE` はAG-UIの型に合わないイベントか公開しない種類・フィールドのイベント、`EVENT_ORDER` はAG-UIの実行順序に反するイベントです。
 - クライアントは終端前に切断された場合を結果不明として扱います。切断後に状態を再読する用途には非同期ジョブを使います。
 - [呼び出し上限で停止した場合](#呼び出し上限で停止した場合)は、同期JSONの `answer` と同じ報告を1つのテキストメッセージで送ります。報告は検証を終えてから送るため、生成途中の報告の断片は届きません。続く `RUN_FINISHED` の `result.incomplete` で元の依頼が未完了であることを示します。`result` のない `RUN_FINISHED` は完了です。
 
@@ -109,7 +111,7 @@ data: {"type":"RUN_FINISHED","threadId":"0123456789abcdef0123456789abcdef","runI
 2. 実行権取得後は同じ名前の `CUSTOM`（`value.state = "running"`）が続きます。開始前に期限切れになったジョブはこの段階を飛ばします。
 3. 終了後は `RUN_FINISHED` または `RUN_ERROR` が1つ続きます。`incomplete` のジョブでは `RUN_FINISHED` に `result.incomplete` が付きます。回答や報告は従来の `result` で取得します。
 
-毎回先頭から同じ順序で返すため、クライアントは処理済みの `eventId` を読み飛ばせます。イベントはジョブ行の状態と期限を強整合で読み出して組み立てます。進捗用の `threadId` はジョブIDです。会話の続行には `succeeded` または `incomplete` の結果の `conversationId` を使います。
+毎回先頭から同じ順序で返すため、クライアントは処理済みの `eventId` を読み飛ばせます。イベントはジョブ行の状態と期限を強整合で読み出して組み立てます。各 `event` はSSEと同じAG-UIイベントの形で、テストで `ag-ui-protocol` の型との一致を確認しています。進捗用の `threadId` はジョブIDです。会話の続行には `succeeded` または `incomplete` の結果の `conversationId` を使います。
 
 同じシステム・部署で同じ `Idempotency-Key` と同じ内容を送ると、受付済みジョブのIDを返します。キーが同じで本文の意味が異なる場合は `409 IDEMPOTENCY_CONFLICT`、残存行が期限切れの場合は `409 IDEMPOTENCY_KEY_EXPIRED` です。期限後の再利用は新規ジョブになる可能性があります。受付応答が通信断で失われた場合は、有効期間内に同じキーと本文で再送してください。キーを省略したリクエストを再送すると新しいジョブになります。
 
