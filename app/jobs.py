@@ -78,7 +78,7 @@ def lookup(department, system, job_id):
         return 404, {"error": "JOB_NOT_FOUND"}
     state = row["state"]
     result = {"jobId": job_id, "state": state}
-    if state in ("succeeded", "failed"):
+    if state in ("succeeded", "incomplete", "failed"):
         result.update({"statusCode": int(row["statusCode"]), **strict_json(row["outcome"]),
                        "invocationId": row["invocationId"]})
     elif state == "queued" and row["startBy"] <= now:
@@ -121,7 +121,8 @@ def run(event, context, run_request):
         else:
             status, outcome = run_request(department, job["system"], runtimes[department], invocation_id,
                                           data["prompt"], now + budget, data["conversationId"], data["provider"])
-        final = attributes({"state": "succeeded" if status == 200 else "failed", "statusCode": status,
+        state = "failed" if status != 200 else "incomplete" if "incomplete" in outcome["result"] else "succeeded"
+        final = attributes({"state": state, "statusCode": status,
                             "outcome": canonical(outcome).decode("ascii"), "invocationId": invocation_id})
         try:
             client.update_item(

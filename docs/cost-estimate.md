@@ -36,7 +36,7 @@ SSEを含むREST API経路では、REST APIのリクエストとストリーミ�
 
 読み書きの単位は実際のサイズに合わせます。たとえば 1 KB を超える会話ターンは DynamoDB の書き込み単位が増え、Query が読む範囲が広いと読み取り単位も増えます。セッションを再利用する場合、実測した session 全体の vCPU 秒・GB 秒を使い、毎回 60 秒のアイドルを重複計上しないようにします。無効なリクエストでも API Gateway や認証 Lambda など入口の処理費が生じ得ます。[DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/) · [AgentCore 料金](https://aws.amazon.com/bedrock/agentcore/pricing/)
 
-推論費用の計測を有効にすると、モデル呼び出し1回につき、全体と当該Runtimeの設定行を強整合で読み、上限がある範囲の月次累計を読みます。1回につき最大4回の強整合読み取りです。各回で使用量を記録できた場合は、利用イベント・全体の月次行・部署別の月次行の計3項目をトランザクションで書き込みます。項目が各1 KB以下なら、合計6書き込みリクエスト単位です。保存費と合わせて上の小計に加えます。 [DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/)
+1回のリクエストのモデル呼び出しは、通常ループの最大3回に、呼び出し上限で停止した場合の報告1回を加えた最大4回です。報告呼び出しも同じ単価で計上し、上限の判定対象にします。推論費用の計測を有効にすると、モデル呼び出し1回につき、全体と当該Runtimeの設定行を強整合で読み、上限がある範囲の月次累計を読みます。1回につき最大4回の強整合読み取りです。各回で使用量を記録できた場合は、利用イベント・全体の月次行・部署別の月次行の計3項目をトランザクションで書き込みます。項目が各1 KB以下なら、合計6書き込みリクエスト単位です。保存費と合わせて上の小計に加えます。 [DynamoDB 料金](https://aws.amazon.com/dynamodb/pricing/)
 
 Claude Haiku 5.5・Sonnet 5.5・Opus 5.5や外部プロバイダを使う場合は、選択したモデル・配置先・契約に適用される入出力単価と使用量で上のNova Liteの金額を置き換えます。計測を使う場合の入力項目は[モデル設定](deployment-config.md#推論モデルとプロバイダを設定する)を参照してください。外部プロバイダでは、既存シークレットの保管・取得費用と外部APIへのデータ転送料も見積もります。[Bedrockの料金](https://aws.amazon.com/bedrock/pricing/) [Secrets Manager 料金](https://aws.amazon.com/secrets-manager/pricing/)
 

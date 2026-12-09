@@ -16,6 +16,7 @@ from botocore.config import Config
 
 from .contracts import MAX_PROMPT, PROOF_HEADER, PROVIDERS, canonical, strict_json, text_bytes
 from .history import HistoryConflict, HistoryMissing, append, load
+from .call_limits import REPORT_COMMIT_RESERVE
 from .budget import BudgetExceeded, InvalidBudgetLimit, UsageUnavailable, assert_can_invoke, month_key, record_usage
 from .proof import make
 from .strands_runtime import RequestModel, model_adapter, run_agent
@@ -252,15 +253,18 @@ def run(payload, config=os.environ):
                 provider, model_id, token_limit, session, api_key, lambda: client_config(deadline, 12),
             ),
             lambda: timeout(deadline, 12), before_model, after_model, observe,
+            report_timeout=lambda: timeout(deadline - REPORT_COMMIT_RESERVE, 8),
         )
-        answer = run_agent(department, model, messages, tool_catalog(config), execute, prompt)
+        result = run_agent(department, model, messages, tool_catalog(config), execute, prompt)
+        answer = result["answer"]
         stage = "history_commit"
         LOG.info("requestId=%s department=%s stage=%s result=START", request_id, department, stage)
         with observe("history_commit"):
             append(client(session, "dynamodb", deadline, 4), table, partition, previous, prompt, answer, deadline)
-        LOG.info("requestId=%s department=%s stage=complete result=SUCCESS", request_id, department)
-        outcome = "SUCCESS"
-        return {"ok": True, "result": {"answer": answer}}
+        # A limit report is stored as the turn's answer so a follow-up can continue from it.
+        outcome = "INCOMPLETE" if "incomplete" in result else "SUCCESS"
+        LOG.info("requestId=%s department=%s stage=complete result=%s", request_id, department, outcome)
+        return {"ok": True, "result": result}
     except (Deadline, TimeoutError):
         LOG.info("requestId=%s department=%s stage=%s result=RUNTIME_DEADLINE", request_id, department, stage)
         outcome = "RUNTIME_DEADLINE"

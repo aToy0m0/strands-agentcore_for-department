@@ -28,6 +28,8 @@ CONDITIONAL = "ConditionalCheckFailedException"
 KEY_FORMAT = re.compile(r"([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})")
 REQUEST_ID = re.compile(r"[a-zA-Z0-9_+=-]{1,96}")
 CONVERSATION_ID = re.compile(r"[a-f0-9]{32}")
+# A call limit stopped the agent; the answer is a progress report, not a final answer.
+INCOMPLETE = ({"reason": "MODEL_CALL_LIMIT"}, {"reason": "TOOL_CALL_LIMIT"})
 
 
 def attributes(item):
@@ -246,7 +248,9 @@ def invoke_runtime(arn, session, request_id, prompt, deadline, new, provider="be
         stream.close()
     if type(value) is dict and set(value) == {"ok", "result"} and value["ok"] is True:
         result = value["result"]
-        if type(result) is dict and set(result) == {"answer"} and isinstance(result["answer"], str):
+        if (type(result) is dict and isinstance(result.get("answer"), str)
+                and (set(result) == {"answer"} or (set(result) == {"answer", "incomplete"}
+                                                   and result["incomplete"] in INCOMPLETE))):
             return value
     if type(value) is dict and set(value) == {"ok", "error"} and value["ok"] is False:
         if value["error"] in {"INVALID_REQUEST", "RUNTIME_DEADLINE", "UPSTREAM_FAILURE",

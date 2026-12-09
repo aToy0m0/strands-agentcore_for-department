@@ -42,6 +42,23 @@ Anthropicを使い、非同期で受け付ける例です。モデルIDと推論
 
 3方式は同じ部署Runtimeとエージェントを使います。
 
+### 呼び出し上限で停止した場合
+
+1回のリクエストで使えるのは、モデル呼び出し3回、ツール2ラウンド・合計5操作までです。上限を超える要求があると、エージェントは本処理を止め、利用者向けの途中経過を `200` で返します。`result.incomplete` があれば、元の依頼は完了していません。`answer` は回答ではなく報告で、停止理由、確認済みの情報源、未完了の作業を含みます。
+
+```json
+{
+  "result": {
+    "answer": "元の依頼は完了していません。ツール呼び出しの上限に達したため処理を停止しました。\n確認済みの情報源: …\n\n…",
+    "incomplete": {"reason": "TOOL_CALL_LIMIT"}
+  },
+  "conversationId": "0123456789abcdef0123456789abcdef",
+  "requestId": "example-request"
+}
+```
+
+`incomplete.reason` は `MODEL_CALL_LIMIT` か `TOOL_CALL_LIMIT` です。報告は会話のターンとして保存されるため、同じ `conversationId` で対象を絞った続きの依頼を送れます。
+
 ## SSE
 
 `ResponseApiUrl` の同じPOSTに `"responseMode":"stream"` を指定します。認可と入力検証を通過すると、`200 text/event-stream` が始まります。[API Gatewayのレスポンスストリーミング](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html)
@@ -55,11 +72,11 @@ data: {"result":{"answer":"手続きの概要です。"},"conversationId":"01234
 
 ```
 
-`started` は推論の完了前に送ります。`result` は回答全体と会話IDを一度送ります。実行中に失敗した場合は、`invocation_error` のJSONに `error`、`statusCode`、`requestId` を入れます。認可や入力のエラーはストリーム開始前にJSONで返します。終端イベントを受け取る前に切断された場合は結果不明として扱います。クライアントはPOSTのレスポンスを逐次読み込み、空行で区切って各イベントを処理します。
+`started` は推論の完了前に送ります。`result` は回答全体と会話IDを一度送ります。呼び出し上限で停止した場合も `result` で送り、`result.incomplete` で未完了を示します。実行中に失敗した場合は、`invocation_error` のJSONに `error`、`statusCode`、`requestId` を入れます。認可や入力のエラーはストリーム開始前にJSONで返します。終端イベントを受け取る前に切断された場合は結果不明として扱います。クライアントはPOSTのレスポンスを逐次読み込み、空行で区切って各イベントを処理します。
 
 ## 非同期ジョブ
 
-受付時はDynamoDBへの保存後に `202` と `{"jobId":"…","requestId":"…"}` を返します。POSTと同じシステムキーで `GET /v1/departments/{departmentId}/jobs/{jobId}` を呼び出します。照会のHTTPステータスは `200` で、本文の `state` が `queued`、`running`、`succeeded`、`failed` のいずれかになります。終了時の `statusCode` は実行結果のステータスです。`succeeded` には `result` と `conversationId`、`failed` には `error` を返します。実行開始後の調査には `invocationId` を使います。照会には現在有効な同じシステムのキーと部署スコープが必要です。別の名前空間にあるジョブIDと期限切れのジョブIDは `404 JOB_NOT_FOUND` になります。
+受付時はDynamoDBへの保存後に `202` と `{"jobId":"…","requestId":"…"}` を返します。POSTと同じシステムキーで `GET /v1/departments/{departmentId}/jobs/{jobId}` を呼び出します。照会のHTTPステータスは `200` で、本文の `state` が `queued`、`running`、`succeeded`、`incomplete`、`failed` のいずれかになります。終了時の `statusCode` は実行結果のステータスです。`succeeded` と `incomplete` には `result` と `conversationId`、`failed` には `error` を返します。`incomplete` は呼び出し上限で停止したジョブで、`result` は[途中経過の報告](#呼び出し上限で停止した場合)です。実行開始後の調査には `invocationId` を使います。照会には現在有効な同じシステムのキーと部署スコープが必要です。別の名前空間にあるジョブIDと期限切れのジョブIDは `404 JOB_NOT_FOUND` になります。
 
 受付から60秒以内に実行を開始できない場合、照会は `JOB_START_DEADLINE` を返します。開始後は従来と同じ最大23秒のRuntime処理予算です。起動・結果保存の確定に失敗すると `JOB_OUTCOME_UNKNOWN` が返る場合があります。ジョブは最初の受付から24時間照会できます。TTLによる物理削除には遅延があり得ます。 [DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)
 

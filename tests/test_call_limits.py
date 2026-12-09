@@ -1,0 +1,168 @@
+import json
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from app import call_limits, handlers, runtime
+from test_api import event, runtime_response
+from test_jobs import JobsTests
+
+KBS = ["EXAMPLE001", "EXAMPLE002", "EXAMPLE003", "EXAMPLE004", "EXAMPLE005", "EXAMPLE006", "EXAMPLE007"]
+
+
+def tool_turn(*names):
+    content = [{"toolUse": {"toolUseId": name, "name": name, "input": {}}} for name in names]
+    return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": content}}}
+
+
+def text_turn(text):
+    return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [{"text": text}]}}}
+
+
+class CallLimitTests(unittest.TestCase):
+    def setUp(self):
+        self.ddb = Mock()
+        self.kb = Mock()
+        self.kb.retrieve.side_effect = lambda **kw: {
+            "retrievalResults": [{"content": {"text": f"excerpt from {kw['knowledgeBaseId']}"}}]}
+        self.bedrock = Mock()
+        self.cfg = {"KB_IDS": json.dumps(KBS), "MODEL_ID": "example", "DEPARTMENT": "sales",
+                    "CONVERSATIONS_TABLE": "history"}
+        session = SimpleNamespace(region_name="us-east-1", client=lambda service_name, config, **_: {
+            "dynamodb": self.ddb, "bedrock-agent-runtime": self.kb, "bedrock-runtime": self.bedrock,
+        }[service_name])
+        patcher = patch.object(runtime.boto3, "Session", return_value=session)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.call = {"prompt": "compare the references", "requestId": "request-id", "historySession": "a" * 64,
+                     "newConversation": True, "deadline": int(time.time()) + 20}
+
+    def run_turns(self, *turns):
+        self.bedrock.converse.side_effect = list(turns)
+        return runtime.run(self.call, self.cfg)
+
+    def requests(self):
+        return [call.kwargs for call in self.bedrock.converse.call_args_list]
+
+    def committed_answer(self):
+        items = self.ddb.transact_write_items.call_args.kwargs["TransactItems"]
+        return items[1]["Put"]["Item"]["answer"]["S"]
+
+    def test_normal_completion_passes_usage_and_keeps_the_result_contract(self):
+        result = self.run_turns(tool_turn("search_kb_1"), text_turn("final answer"))
+        self.assertEqual(result, {"ok": True, "result": {"answer": "final answer"}})
+        systems = [request["system"][0]["text"] for request in self.requests()]
+        self.assertIn("Model calls: 0 used of 3; this is call 1; 2 remaining after this call.", systems[0])
+        self.assertIn("Tool operations: 0 used of 5; 5 remaining.", systems[0])
+        self.assertIn("Model calls: 1 used of 3; this is call 2; 1 remaining after this call.", systems[1])
+        self.assertIn("Tool rounds: 1 used of 2; 1 remaining.", systems[1])
+        self.assertIn("Tool operations: 1 used of 5; 4 remaining.", systems[1])
+        self.assertEqual(self.committed_answer(), "final answer")
+
+    def test_tool_limit_allows_exactly_five_operations_then_reports(self):
+        first = [f"search_kb_{index}" for index in range(1, 6)]
+        result = self.run_turns(tool_turn(*first), tool_turn("search_kb_6"), text_turn("partial summary"))
+        self.assertEqual(self.kb.retrieve.call_count, 5)
+        self.assertNotIn("EXAMPLE006", [c.kwargs["knowledgeBaseId"] for c in self.kb.retrieve.call_args_list])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["result"]["incomplete"], {"reason": "TOOL_CALL_LIMIT"})
+        answer = result["result"]["answer"]
+        self.assertIn("元の依頼は完了していません", answer)
+        self.assertIn("ツール呼び出しの上限", answer)
+        self.assertIn("search_kb_5", answer)
+        self.assertNotIn("search_kb_6", answer)
+        self.assertTrue(answer.endswith("partial summary"))
+        loop_system = self.requests()[1]["system"][0]["text"]
+        self.assertIn("Tool operations: 5 used of 5; 0 remaining.", loop_system)
+        self.assertIn("Do not request tools now.", loop_system)
+        report = self.requests()[2]
+        self.assertNotIn("toolConfig", report)
+        self.assertEqual(report["system"][0]["text"], call_limits.REPORT_SYSTEM_PROMPT)
+        payload = json.loads(report["messages"][0]["content"][0]["text"])
+        self.assertEqual(payload["stopReason"], "TOOL_CALL_LIMIT")
+        self.assertEqual([item["tool"] for item in payload["confirmedToolResults"]], first)
+        self.assertEqual(len(report["messages"]), 1)
+        self.assertEqual(self.committed_answer(), answer)
+
+    def test_tool_round_limit_stops_the_third_round(self):
+        result = self.run_turns(tool_turn("search_kb_1"), tool_turn("search_kb_2"), tool_turn("search_kb_3"),
+                                text_turn("partial summary"))
+        self.assertEqual(self.kb.retrieve.call_count, 2)
+        self.assertEqual(result["result"]["incomplete"], {"reason": "TOOL_CALL_LIMIT"})
+        systems = [request["system"][0]["text"] for request in self.requests()]
+        self.assertIn("Model calls: 2 used of 3; this is call 3; 0 remaining after this call.", systems[2])
+        self.assertIn("Tool rounds: 2 used of 2; 0 remaining.", systems[2])
+        self.assertEqual(self.bedrock.converse.call_count, 4)
+
+    def test_model_limit_stops_before_tools_whose_results_could_not_be_used(self):
+        with patch.object(call_limits, "MAX_MODEL_CALLS", 2):
+            result = self.run_turns(tool_turn("search_kb_1"), tool_turn("search_kb_2"), text_turn("summary"))
+        self.assertEqual(self.kb.retrieve.call_count, 1)
+        self.assertEqual(result["result"]["incomplete"], {"reason": "MODEL_CALL_LIMIT"})
+        self.assertIn("モデル呼び出しの上限", result["result"]["answer"])
+        self.assertIn("Model calls: 1 used of 2; this is call 2; 0 remaining after this call.",
+                      self.requests()[1]["system"][0]["text"])
+        self.assertEqual(self.bedrock.converse.call_count, 3)
+
+    def test_report_failure_still_returns_reason_and_confirmed_progress(self):
+        failures = [tool_turn("search_kb_1"), tool_turn("search_kb_2"), tool_turn("search_kb_3"),
+                    OSError("sensitive provider error")]
+        result = self.run_turns(*failures)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["result"]["incomplete"], {"reason": "TOOL_CALL_LIMIT"})
+        answer = result["result"]["answer"]
+        self.assertIn("search_kb_1", answer)
+        self.assertIn("search_kb_2", answer)
+        self.assertIn(call_limits.fallback_body(), answer)
+        self.assertNotIn("sensitive", answer)
+        self.assertNotIn("excerpt from", answer)
+        self.assertEqual(self.kb.retrieve.call_count, 2)
+
+    def test_report_that_requests_a_tool_falls_back_without_running_it(self):
+        result = self.run_turns(tool_turn("search_kb_1"), tool_turn("search_kb_2"), tool_turn("search_kb_3"),
+                                tool_turn("search_kb_4"))
+        self.assertIn(call_limits.fallback_body(), result["result"]["answer"])
+        self.assertEqual(self.kb.retrieve.call_count, 2)
+
+
+class IncompleteDeliveryTests(unittest.TestCase):
+    """Sync, stream and async all deliver the report and mark the request incomplete."""
+
+    setUp, submit, poll, delivery = JobsTests.setUp, JobsTests.submit, JobsTests.poll, JobsTests.delivery
+
+    def test_incomplete_report_reaches_every_response_mode(self):
+        report = {"answer": "progress report", "incomplete": {"reason": "TOOL_CALL_LIMIT"}}
+        self.sdk.invoke_agent_runtime.side_effect = lambda **_: runtime_response({"ok": True, "result": report})
+        sync = handlers.invoke(event({"prompt": "test"}), self.context)
+        self.assertEqual((sync["statusCode"], json.loads(sync["body"])["result"]), (200, report))
+        stream = event({"prompt": "test", "responseMode": "stream"})
+        stream["streamDeadline"] = self.now + 23
+        self.assertEqual(json.loads(handlers.invoke(stream, self.context)["body"])["result"], report)
+        job_id = self.submit()[1]["jobId"]
+        handlers.run_job(self.delivery(), self.context)
+        polled = self.poll(job_id)[1]
+        self.assertEqual((polled["state"], polled["result"]), ("incomplete", report))
+
+    def test_unknown_incomplete_reason_is_rejected(self):
+        self.sdk.invoke_agent_runtime.side_effect = lambda **_: runtime_response(
+            {"ok": True, "result": {"answer": "x", "incomplete": {"reason": "OTHER"}}})
+        self.assertEqual(handlers.invoke(event({"prompt": "test"}), self.context)["statusCode"], 502)
+
+
+class PackagingTests(unittest.TestCase):
+    def test_runtime_package_contains_every_relative_import(self):
+        import re
+        from pathlib import Path
+
+        import package_runtime
+
+        root = Path(package_runtime.__file__).parent / "app"
+        for module in package_runtime.MODULES:
+            source = (root / f"{module}.py").read_text(encoding="utf-8")
+            for imported in re.findall(r"^from \.(\w+) import", source, re.MULTILINE):
+                self.assertIn(imported, package_runtime.MODULES, f"{module} imports {imported}")
+
+
+if __name__ == "__main__":
+    unittest.main()

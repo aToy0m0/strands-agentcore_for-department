@@ -11,10 +11,12 @@ from strands.models import BedrockModel
 from strands.models.model import Model
 
 from agents import build_agent
+from .call_limits import (
+    REPORT_MODEL_CALLS, REPORT_SYSTEM_PROMPT, CallBudget, fallback_body, report_header, report_request,
+)
 from .contracts import DEPARTMENT
 
-MAX_TOOL_ROUNDS = 2
-MAX_TOOL_CALLS = 5
+LOG = logging.getLogger(__name__)
 
 # SDK diagnostics can include assistant messages and tool output. Application logs use stage and request IDs.
 logging.getLogger("strands").setLevel(logging.CRITICAL + 1)
@@ -56,15 +58,18 @@ async def model_adapter(provider, model_id, max_tokens, session, api_key, bedroc
 
 
 class RequestModel(Model):
-    """Apply the same deadline and budget checks to every inference round."""
+    """Apply the same deadline, budget and call-limit checks to every inference round."""
 
-    def __init__(self, model_id, adapter, timeout, before_call, after_call, observe):
+    def __init__(self, model_id, adapter, timeout, before_call, after_call, observe, report_timeout=None):
         self.config = {"model_id": model_id}
         self.adapter = adapter
         self.timeout = timeout
+        self.report_timeout = report_timeout or timeout
         self.before_call = before_call
         self.after_call = after_call
         self.observe = observe
+        self.budget = CallBudget()
+        self.report_calls = 0
         self.calls = 0
 
     def update_config(self, **model_config):
@@ -76,13 +81,20 @@ class RequestModel(Model):
     async def structured_output(self, *args, **kwargs):
         raise NotImplementedError("the department agent uses tool calls and text responses")
 
-    async def stream(self, *args, **kwargs):
-        if self.calls > MAX_TOOL_ROUNDS:
-            raise ValueError("model execution limit")
+    async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
+        # The usage line is built from the counters before this call and is never stored in history.
+        status = self.budget.status()
+        self.budget.start_model_call()
+        system = f"{system_prompt}\n\n{status}" if system_prompt else status
+        options = {**kwargs, "system_prompt_content": [{"text": system}]}
+        async for event in self.invoke(self.timeout, messages, tool_specs, system, **options):
+            yield event
+
+    async def invoke(self, timeout, *args, **kwargs):
         self.before_call()
         usage = None
         with self.observe("model"):
-            async with asyncio.timeout(self.timeout()), self.adapter(self.config["max_tokens"]) as model:
+            async with asyncio.timeout(timeout()), self.adapter(self.config["max_tokens"]) as model:
                 async with aclosing(model.stream(*args, **kwargs)) as events:
                     async for event in events:
                         if "usage" in event.get("metadata", {}):
@@ -91,21 +103,39 @@ class RequestModel(Model):
         self.after_call(self.calls, usage)
         self.calls += 1
 
+    async def report_text(self, messages):
+        """Use the single accounted report slot. No tool specifications are sent."""
+        if self.report_calls >= REPORT_MODEL_CALLS:
+            raise ValueError("report call limit")
+        self.report_calls += 1
+        parts, stop = [], None
+        async for event in self.invoke(self.report_timeout, messages, None, REPORT_SYSTEM_PROMPT,
+                                       system_prompt_content=[{"text": REPORT_SYSTEM_PROMPT}]):
+            if "toolUse" in event.get("contentBlockStart", {}).get("start", {}):
+                raise ValueError("report requested a tool")
+            parts.append(event.get("contentBlockDelta", {}).get("delta", {}).get("text", ""))
+            stop = event.get("messageStop", {}).get("stopReason", stop)
+        text = "".join(parts).strip()
+        if stop not in {"end_turn", "max_tokens", "stop_sequence"} or not text:
+            raise ValueError("invalid report output")
+        return text
+
 
 class ToolBoundary:
     """Validate the whole batch before any configured source is called."""
 
-    def __init__(self, catalog, execute):
+    def __init__(self, catalog, execute, budget):
         self.catalog = catalog
         self.execute = execute
+        self.budget = budget
         self.seen = set()
-        self.rounds = 0
+        self.results = []
         self.failure = None
 
     def validate(self, event):
         calls = [block["toolUse"] for block in event.message["content"] if "toolUse" in block]
-        if self.rounds >= MAX_TOOL_ROUNDS or not calls or len(self.seen) + len(calls) > MAX_TOOL_CALLS:
-            raise ValueError("tool execution limit")
+        if not calls:
+            raise ValueError("invalid model tool request")
         names, ids = set(), set()
         for call in calls:
             name, tool_id = call["name"], call["toolUseId"]
@@ -114,7 +144,7 @@ class ToolBoundary:
                 raise ValueError("invalid model tool request")
             names.add(name)
             ids.add(tool_id)
-        self.rounds += 1
+        self.budget.start_tool_round(len(calls))
         self.seen.update(names)
 
     def make_tool(self, name, operation, value, description):
@@ -124,6 +154,7 @@ class ToolBoundary:
         def invoke_source():
             try:
                 result = self.execute(operation, value)
+                self.results.append((name, description, result))
                 return {"status": "success", "content": [{"json": result}]}
             except Exception as exc:
                 self.failure = exc
@@ -149,15 +180,33 @@ def run_agent(department, model, messages, catalog, execute, prompt):
             raise
         # Newly configured departments can use the shared Strands behavior.
         factory = build_agent
-    boundary = ToolBoundary(catalog, execute)
+    boundary = ToolBoundary(catalog, execute, model.budget)
     tools = [boundary.make_tool(name, *source) for name, source in catalog.items()]
     agent = factory(model, messages, tools)
     agent.hooks.add_callback(BeforeToolsEvent, boundary.validate)
     agent.hooks.add_callback(AfterToolCallEvent, boundary.reject_failure)
-    result = agent(prompt)
+    try:
+        result = agent(prompt)
+    except Exception:
+        # Strands may wrap hook and model exceptions; the budget records whether a limit stopped the loop.
+        if model.budget.stop_reason is None:
+            raise
+        return limit_report(model, prompt, model.budget.stop_reason, boundary.results)
     if result.stop_reason not in {"end_turn", "max_tokens", "stop_sequence"}:
         raise ValueError("invalid model stop reason")
     answer = "\n".join(block["text"] for block in result.message["content"] if "text" in block)
     if not answer.strip():
         raise ValueError("missing model output")
-    return answer
+    return {"answer": answer}
+
+
+def limit_report(model, prompt, reason, results):
+    """Report a stopped request from confirmed results only. Tools are never executed again."""
+    header = report_header(reason, results)
+    try:
+        body, source = asyncio.run(model.report_text(report_request(prompt, reason, results))), "model"
+    except Exception as exc:
+        body, source = fallback_body(), "fallback"
+        LOG.info("stage=limit_report result=FALLBACK error=%s", type(exc).__name__)
+    LOG.info("stage=limit_report reason=%s source=%s confirmed=%d", reason, source, len(results))
+    return {"answer": f"{header}\n\n{body}", "incomplete": {"reason": reason}}

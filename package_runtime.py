@@ -8,7 +8,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 RUNTIME_PYTHON = (3, 14)
 ROOT = Path(__file__).resolve().parent
-MODULES = ("__init__", "budget", "contracts", "history", "proof", "runtime", "strands_runtime", "telemetry")
+MODULES = ("__init__", "budget", "call_limits", "contracts", "history", "proof", "runtime", "strands_runtime", "telemetry")
 
 
 def add_file(archive, name, content):
