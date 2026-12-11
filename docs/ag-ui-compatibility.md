@@ -36,7 +36,7 @@ python -m unittest discover -s tests
 
 Node.jsのテストは、Lambda ZIPに入れるesbuildのバンドルを固定の応答で動かします。UTF-8やSSEフレームの分割、メッセージの連結順、正常・異常終端、公開範囲の確認、失敗の種類ごとのログを検証します。`@ag-ui/client` の `HttpAgent` がブリッジの出力から回答と終端を読み取れることも確認します。
 
-上記のクライアント構成でも確認する場合は、依存関係をインストール済みのクライアントのルートを `AG_UI_REFERENCE_PATH` に指定します。参照テストには `src/components/runtime/run-error-aware-http-agent.ts` の `RunErrorAwareHttpAgent` が必要です。指定しない場合、この2件はスキップされます。エラー対応版の `HttpAgent` で終端とエラーコードを、`@assistant-ui/react-ag-ui` のスレッド処理で回答の表示と完了・未完了の状態を検証します。
+上記のクライアント構成でも確認する場合は、依存関係をインストール済みのクライアントのルートを `AG_UI_REFERENCE_PATH` に指定します。参照テストは、クライアントの `node_modules` にある `@ag-ui/client` の `HttpAgent` と、`@assistant-ui/react-ag-ui` の `AgUiThreadController` を使います。指定しない場合、この2件はスキップされます。`HttpAgent` では `onRunErrorEvent` で終端とエラーコードを確かめます。`AgUiThreadController` では、回答の表示と完了・未完了の状態を検証します。`messageId` ごとに別のアシスタントメッセージにする既定の扱いと、1回の実行の回答を1つにまとめる `joinStrategy: "concat-content"` の両方を確かめます。
 
 ```sh
 AG_UI_REFERENCE_PATH="path/to/reference-client" node --test tests/response_stream.test.cjs

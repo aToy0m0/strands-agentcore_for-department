@@ -300,20 +300,21 @@ test("@ag-ui/client HttpAgent applies the relayed text and reports the run outco
   }
 });
 
-// The reference client's RunErrorAwareHttpAgent and assistant-ui thread runtime.
+// The reference client's standard HttpAgent and assistant-ui thread controller.
 const reference = process.env.AG_UI_REFERENCE_PATH;
 const fromReference = (path) => import(pathToFileURL(join(reference, path)).href);
+const referenceHttpAgent = async () => (await fromReference("node_modules/@ag-ui/client/dist/index.mjs")).HttpAgent;
 
-test("the reference client's error-aware HttpAgent applies emitted text and reports run termination", { skip: !reference }, async () => {
-  const { RunErrorAwareHttpAgent } = await fromReference("src/components/runtime/run-error-aware-http-agent.ts");
+test("the reference client's HttpAgent applies emitted text and reports run termination", { skip: !reference }, async () => {
+  const ReferenceHttpAgent = await referenceHttpAgent();
   for (const failing of [false, true]) {
     const response = await streamed([...answer("前半", "後半"), finishedOrError(failing)]);
-    const agent = new RunErrorAwareHttpAgent({ url: "https://example.invalid", threadId: "thread", fetch: async () => response });
+    const agent = new ReferenceHttpAgent({ url: "https://example.invalid", threadId: "thread", fetch: async () => response });
     const seen = [];
     const errors = [];
     await agent.runAgent({ runId: "request" }, {
       onEvent: ({ event }) => { seen.push(event); },
-      onRunFailed: ({ error }) => { errors.push(error.code); },
+      onRunErrorEvent: ({ event }) => { errors.push(event.code); },
     });
     assert.equal(agent.messages.at(-1).content, "前半後半");
     assert.equal(seen.at(-1).type, failing ? "RUN_ERROR" : "RUN_FINISHED");
@@ -322,31 +323,41 @@ test("the reference client's error-aware HttpAgent applies emitted text and repo
 });
 
 test("the reference client's assistant-ui thread shows the relayed answer and the run outcome", { skip: !reference }, async () => {
-  const { RunErrorAwareHttpAgent } = await fromReference("src/components/runtime/run-error-aware-http-agent.ts");
-  const { AgUiThreadRuntimeCore } = await fromReference(
-    "node_modules/@assistant-ui/react-ag-ui/dist/runtime/AgUiThreadRuntimeCore.js");
+  const ReferenceHttpAgent = await referenceHttpAgent();
+  const { AgUiThreadController } = await fromReference(
+    "node_modules/@assistant-ui/react-ag-ui/dist/runtime/AgUiThreadController.js");
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
-  for (const [failing, incomplete] of [[false, false], [false, true], [true, false]]) {
-    const report = [...answer("前半", "後半"), messageStart(second), content("報告", second), messageEnd(second),
-      finishedOrError(failing, incomplete)];
-    const response = await streamed(report);
-    const errors = [];
-    const rejected = [];
-    const core = new AgUiThreadRuntimeCore({
-      agent: new RunErrorAwareHttpAgent({ url: "https://example.invalid", threadId: "thread", fetch: async () => response }),
-      logger: quiet, showThinking: false, notifyUpdate: () => {}, onError: (error) => errors.push(error.code),
-    });
-    await core.append({
-      role: "user", content: [{ type: "text", text: "質問" }], parentId: null, sourceId: null,
-      runConfig: {}, attachments: [], metadata: { custom: {} }, createdAt: new Date(),
-    }).catch((error) => rejected.push(error.code));
-    const [user, assistant] = core.getMessages();
-    assert.equal(user.role, "user");
-    assert.equal(assistant.role, "assistant");
-    const text = assistant.content.filter((part) => part.type === "text").map((part) => part.text);
-    assert.deepEqual(text, ["前半後半", "報告"]);
-    assert.equal(assistant.status.type, failing ? "incomplete" : "complete");
-    assert.deepEqual(errors, failing ? ["RUNTIME_DEADLINE"] : []);
-    assert.deepEqual(rejected, failing ? ["RUNTIME_DEADLINE"] : []);
+  // By default each AG-UI messageId is its own assistant message; the reference client joins
+  // one run's messages with concat-content.
+  const shown = (failing) => ({
+    default: { text: [["前半後半"], ["報告"]], status: ["complete", failing ? "incomplete" : "complete"] },
+    "concat-content": { text: [["前半後半", "報告"]], status: [failing ? "incomplete" : "complete"] },
+  });
+  for (const joinStrategy of ["default", "concat-content"]) {
+    for (const [failing, incomplete] of [[false, false], [false, true], [true, false]]) {
+      const report = [...answer("前半", "後半"), messageStart(second), content("報告", second), messageEnd(second),
+        finishedOrError(failing, incomplete)];
+      const response = await streamed(report);
+      const errors = [];
+      const rejected = [];
+      const controller = new AgUiThreadController({
+        agent: new ReferenceHttpAgent({ url: "https://example.invalid", threadId: "thread", fetch: async () => response }),
+        logger: quiet, showThinking: false, onError: (error) => errors.push(error.code),
+        ...(joinStrategy !== "default" && { joinStrategy }),
+      });
+      await controller.append({
+        role: "user", content: [{ type: "text", text: "質問" }], parentId: null, sourceId: null,
+        runConfig: {}, attachments: [], metadata: { custom: {} }, createdAt: new Date(),
+      }).catch((error) => rejected.push(error.code));
+      const [user, ...assistants] = controller.getMessages();
+      const expected = shown(failing)[joinStrategy];
+      assert.equal(user.role, "user");
+      assert.deepEqual(assistants.map((message) => message.role), expected.text.map(() => "assistant"));
+      assert.deepEqual(assistants.map((message) => message.content.filter((part) => part.type === "text")
+        .map((part) => part.text)), expected.text);
+      assert.deepEqual(assistants.map((message) => message.status.type), expected.status);
+      assert.deepEqual(errors, failing ? ["RUNTIME_DEADLINE"] : []);
+      assert.deepEqual(rejected, failing ? ["RUNTIME_DEADLINE"] : []);
+    }
   }
 });
